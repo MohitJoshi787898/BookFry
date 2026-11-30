@@ -309,6 +309,9 @@ export interface CartItem {
     price: number;
     stock: number;
     sellerId: string;
+    sellerName?: string;
+    sellerCity?: string;
+    sellerState?: string;
     catalog?: {
       title: string;
       author: string;
@@ -346,7 +349,23 @@ export interface ReturnRequest {
   resolvedAt?: string;
 }
 
-export type PaymentStatus = 'pending' | 'paid' | 'failed' | 'refunded';
+export type PaymentStatus = 'pending' | 'paid' | 'failed' | 'refunded' | 'direct_p2p';
+
+export type OrderType = 'retail_new' | 'p2p_used';
+
+export type PaymentMode = 'online_gateway' | 'direct_p2p';
+
+export interface ContactParty {
+  userId: string;
+  name: string;
+  storeName?: string;
+  email?: string;
+  phone?: string;
+  whatsappPhone?: string;
+  city?: string;
+  state?: string;
+  note?: string;
+}
 
 export interface OrderItem {
   listingId: string;
@@ -379,6 +398,7 @@ export interface SubOrder {
   sellerId: string;
   sellerName?: string;
   sellerCity?: string;
+  sellerContact?: ContactParty;
   items: OrderItem[];
   subtotal: number;
   shippingFee: number;
@@ -397,6 +417,10 @@ export interface Order {
   id: string;
   orderNumber: string;
   buyerId: string;
+  orderType?: OrderType;
+  paymentMode?: PaymentMode;
+  buyerContact?: ContactParty;
+  sellerContacts?: ContactParty[];
   items: OrderItem[];
   subOrders?: SubOrder[];
   shippingAddress: {

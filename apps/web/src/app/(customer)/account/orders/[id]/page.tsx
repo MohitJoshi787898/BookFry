@@ -1,13 +1,16 @@
 'use client';
 
 import React, { use, useState } from 'react';
-import { useQuery } from '@tanstack/react-query';
+import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import { RoleHero } from '@/components/shared/role-hero';
 import { OrderTimelineStepper } from '@/components/shared/order-timeline-stepper';
 import { ReturnRequestModal } from '@/components/shared/return-request-modal';
 import { RoleEmptyState } from '@/components/shared/role-empty-state';
+import { P2PContactCard } from '@/components/orders/p2p-contact-card';
 import { apiClient } from '@/lib/api-client';
 import { Order } from '@bookmarket/types';
+import { toast } from '@/stores/toast.store';
+import { normalizeApiError } from '@/lib/error-normalizer';
 import {
   Package,
   MapPin,
@@ -16,6 +19,8 @@ import {
   RotateCcw,
   Download,
   ArrowLeft,
+  MessageCircle,
+  XCircle,
 } from 'lucide-react';
 import Link from 'next/link';
 
@@ -25,11 +30,29 @@ export default function CustomerOrderDetailPage({
   params: Promise<{ id: string }>;
 }) {
   const { id } = use(params);
+  const queryClient = useQueryClient();
   const [returnModalOpen, setReturnModalOpen] = useState(false);
 
   const { data: order, isLoading, isError } = useQuery<Order>({
     queryKey: ['buyer-order-detail', id],
     queryFn: () => apiClient(`/orders/${id}`),
+  });
+
+  const cancelMutation = useMutation({
+    mutationFn: () =>
+      apiClient(`/orders/${id}/cancel`, {
+        method: 'POST',
+        body: JSON.stringify({ reason: 'Cancelled by buyer' }),
+      }),
+    onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: ['buyer-order-detail', id] });
+      queryClient.invalidateQueries({ queryKey: ['buyer-orders-list'] });
+      toast.info('Direct order cancelled and book stock restored.');
+    },
+    onError: (err) => {
+      const normalized = normalizeApiError(err);
+      toast.error(normalized.message, { title: 'Cannot Cancel Order' });
+    },
   });
 
   if (isLoading) {
@@ -52,8 +75,10 @@ export default function CustomerOrderDetailPage({
     );
   }
 
+  const isP2P = order.orderType === 'p2p_used';
   const isDelivered = order.status === 'delivered';
-  const canReturn = isDelivered && !order.returnRequest;
+  const canReturn = !isP2P && isDelivered && !order.returnRequest;
+  const canCancelP2P = isP2P && ['pending', 'confirmed'].includes(order.status);
 
   return (
     <div className="space-y-6">
@@ -74,26 +99,87 @@ export default function CustomerOrderDetailPage({
             month: 'long',
             year: 'numeric',
           })}`}
-          badgeText="Verified Shipment"
+          badgeText={isP2P ? 'Direct Buyer–Seller Deal' : 'Verified Shipment'}
           showMascot={true}
           mascotPose="reading"
           stats={[
-            { label: 'Order Total', value: `₹${order.total.toFixed(0)}`, badge: order.paymentStatus.toUpperCase(), isPositive: true },
+            {
+              label: isP2P ? 'Direct Total' : 'Order Total',
+              value: `₹${order.total.toFixed(0)}`,
+              badge: isP2P ? 'NO GATEWAY' : order.paymentStatus.toUpperCase(),
+              isPositive: true,
+            },
             { label: 'Items', value: `${order.items.reduce((s, it) => s + it.quantity, 0)} Books`, badge: 'Package', isPositive: true },
             { label: 'Fulfillment', value: order.status.replace('_', ' ').toUpperCase(), badge: 'Status', isPositive: true },
-            { label: 'Protection', value: '7-Day Return', badge: 'Escrow', isPositive: true },
+            {
+              label: isP2P ? 'Tax / GST' : 'Protection',
+              value: isP2P ? '0% Exempt' : '7-Day Return',
+              badge: isP2P ? 'P2P Direct' : 'Escrow',
+              isPositive: true,
+            },
           ]}
           actions={
-            <Link
-              href={`/invoice/${order.id}`}
-              target="_blank"
-              className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-2xl bg-white/10 hover:bg-white/20 text-white text-xs font-bold transition-all"
-            >
-              <Download className="h-3.5 w-3.5" />
-              <span>Download Invoice</span>
-            </Link>
+            <div className="flex items-center gap-2">
+              {canCancelP2P && (
+                <button
+                  onClick={() => cancelMutation.mutate()}
+                  disabled={cancelMutation.isPending}
+                  className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-2xl bg-rose-500/20 hover:bg-rose-500/30 text-white text-xs font-bold transition-all cursor-pointer"
+                >
+                  <XCircle className="h-3.5 w-3.5" />
+                  <span>{cancelMutation.isPending ? 'Cancelling...' : 'Cancel Deal'}</span>
+                </button>
+              )}
+              <Link
+                href={`/invoice/${order.id}`}
+                target="_blank"
+                className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-2xl bg-white/10 hover:bg-white/20 text-white text-xs font-bold transition-all"
+              >
+                <Download className="h-3.5 w-3.5" />
+                <span>{isP2P ? 'Download Bill' : 'Download Invoice'}</span>
+              </Link>
+            </div>
           }
         />
+
+        {isP2P && (
+          <div className="border border-secondary/30 bg-card rounded-3xl p-5 sm:p-7 shadow-sm space-y-4">
+            <div className="space-y-1">
+              <h3 className="font-serif text-base font-bold text-foreground flex items-center gap-2">
+                <MessageCircle className="h-5 w-5 text-secondary" />
+                <span>Seller Contact Exchange (Manage Buy Directly)</span>
+              </h3>
+              <p className="text-xs text-muted-foreground">
+                BookFry does not sit between payment or delivery for old books. Contact each seller directly via WhatsApp, Email, or Phone to arrange handover &amp; payment.
+              </p>
+            </div>
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+              {order.subOrders && order.subOrders.length > 0
+                ? order.subOrders.map((sub) =>
+                    sub.sellerContact ? (
+                      <P2PContactCard
+                        key={sub.id}
+                        roleLabel="Seller"
+                        contact={sub.sellerContact}
+                        orderNumber={order.orderNumber}
+                        items={sub.items}
+                        subtotal={sub.total}
+                        status={sub.status}
+                      />
+                    ) : null
+                  )
+                : order.sellerContacts?.map((sc) => (
+                    <P2PContactCard
+                      key={sc.userId}
+                      roleLabel="Seller"
+                      contact={sc}
+                      orderNumber={order.orderNumber}
+                      items={order.items.filter((it) => it.sellerId === sc.userId)}
+                    />
+                  ))}
+            </div>
+          </div>
+        )}
 
         {/* Step-by-Step Delivery Stepper */}
         <div className="border border-border/80 bg-card rounded-3xl p-5 sm:p-7 shadow-sm space-y-4">

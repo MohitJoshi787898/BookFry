@@ -61,6 +61,7 @@ export function TaxInvoiceDocument({ order }: TaxInvoiceDocumentProps) {
   const shipping = order.shippingFee || 0;
   const tax = order.tax || 0;
   const total = order.total || 0;
+  const isP2P = order.orderType === "p2p_used";
 
   // Calculate 4% CGST and 4% SGST breakdown
   const cgst = tax / 2;
@@ -144,7 +145,7 @@ export function TaxInvoiceDocument({ order }: TaxInvoiceDocumentProps) {
                 </div>
 
                 <h1 className="font-serif text-3xl sm:text-4xl lg:text-5xl font-extrabold tracking-tight text-white flex flex-wrap items-center gap-3">
-                  <span>Tax Invoice</span>
+                  <span>{isP2P ? "Direct Order Bill" : "Tax Invoice"}</span>
                   <span className="font-mono text-secondary drop-shadow-sm">{invoiceNumber}</span>
                 </h1>
 
@@ -157,7 +158,7 @@ export function TaxInvoiceDocument({ order }: TaxInvoiceDocumentProps) {
               <div className="flex flex-col items-start lg:items-end gap-2.5">
                 <span className="inline-flex items-center gap-2 px-4 py-2 rounded-full text-xs font-black uppercase tracking-wider bg-emerald-500/20 text-emerald-300 border border-emerald-500/40 backdrop-blur-md shadow-md">
                   <span className="h-2.5 w-2.5 rounded-full bg-emerald-400 animate-pulse" />
-                  PAID (PEER ESCROW VERIFIED)
+                  {isP2P ? "DIRECT P2P SETTLEMENT (NO PORTAL PAYMENT)" : "PAID (PEER ESCROW VERIFIED)"}
                 </span>
 
                 <span className="text-xs font-bold text-emerald-400 flex items-center gap-1.5 bg-emerald-500/10 px-3 py-1 rounded-full border border-emerald-500/20">
@@ -233,7 +234,7 @@ export function TaxInvoiceDocument({ order }: TaxInvoiceDocumentProps) {
 
             <div className="text-left sm:text-right space-y-1">
               <span className="inline-block px-3 py-1 rounded-md bg-slate-100 text-primary font-black text-xs uppercase tracking-widest border border-slate-200">
-                Tax Invoice
+                {isP2P ? "P2P Direct Order Bill" : "Tax Invoice"}
               </span>
               <p className="font-mono text-sm font-bold text-slate-800 pt-1">
                 No: <span className="text-secondary">{invoiceNumber}</span>
@@ -282,9 +283,9 @@ export function TaxInvoiceDocument({ order }: TaxInvoiceDocumentProps) {
                   <span className="font-mono font-bold text-slate-900">{order.orderNumber}</span>
                 </div>
                 <div className="flex justify-between">
-                  <span className="text-slate-500">Payment Status:</span>
+                  <span className="text-slate-500">Payment Mode:</span>
                   <span className="font-bold text-emerald-600 uppercase text-[11px]">
-                    {order.paymentStatus || "PAID (PEER ESCROW)"}
+                    {isP2P ? "DIRECT BUYER–SELLER (0% PORTAL FEE)" : order.paymentStatus || "PAID (PEER ESCROW)"}
                   </span>
                 </div>
                 <div className="flex justify-between">
@@ -295,7 +296,11 @@ export function TaxInvoiceDocument({ order }: TaxInvoiceDocumentProps) {
                 </div>
                 <div className="pt-2 border-t border-slate-200 text-[11px] text-slate-500 flex items-center gap-1">
                   <ShieldCheck className="h-3.5 w-3.5 text-emerald-600 shrink-0" />
-                  <span>Protected by BookFry 7-Day Campus Escrow</span>
+                  <span>
+                    {isP2P
+                      ? "Direct P2P Circular Book Deal — Settled between Buyer & Seller"
+                      : "Protected by BookFry 7-Day Campus Escrow"}
+                  </span>
                 </div>
               </div>
             </div>
@@ -338,6 +343,37 @@ export function TaxInvoiceDocument({ order }: TaxInvoiceDocumentProps) {
             </table>
           </div>
 
+          {/* P2P Seller & Buyer Direct Contact Breakdown on Bill */}
+          {isP2P && ((order.subOrders && order.subOrders.length > 0) || order.buyerContact) && (
+            <div className="mb-8 p-4 rounded-2xl bg-slate-50 border border-slate-200 space-y-3 text-xs">
+              <p className="text-[11px] font-black uppercase tracking-wider text-slate-500">
+                Direct Buyer–Seller Contact Directory
+              </p>
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                {order.buyerContact && (
+                  <div className="p-3 rounded-xl bg-white border border-slate-200 space-y-1">
+                    <span className="text-[10px] font-black uppercase text-slate-400">Buyer</span>
+                    <p className="font-bold text-slate-900">{order.buyerContact.name}</p>
+                    {order.buyerContact.phone && <p className="font-mono text-slate-700">{order.buyerContact.phone}</p>}
+                    {order.buyerContact.email && <p className="text-slate-600">{order.buyerContact.email}</p>}
+                  </div>
+                )}
+                {order.subOrders?.map((sub) => (
+                  <div key={sub.id} className="p-3 rounded-xl bg-white border border-slate-200 space-y-1">
+                    <span className="text-[10px] font-black uppercase text-slate-400">
+                      Seller ({sub.subOrderNumber}) — ₹{sub.total.toFixed(0)}
+                    </span>
+                    <p className="font-bold text-slate-900">
+                      {sub.sellerContact?.storeName || sub.sellerName || "Student Seller"}
+                    </p>
+                    {sub.sellerContact?.phone && <p className="font-mono text-slate-700">{sub.sellerContact.phone}</p>}
+                    {sub.sellerContact?.email && <p className="text-slate-600">{sub.sellerContact.email}</p>}
+                  </div>
+                ))}
+              </div>
+            </div>
+          )}
+
           {/* Price Breakdown & Declaration */}
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-8 mb-10 pt-4 border-t border-slate-200">
             <div className="space-y-3">
@@ -346,7 +382,9 @@ export function TaxInvoiceDocument({ order }: TaxInvoiceDocumentProps) {
                   Official Declaration
                 </span>
                 <p className="text-xs text-slate-600 leading-relaxed font-serif">
-                  This is an official computer-generated tax invoice issued under BookFry Campus Peer Escrow Guarantee. No physical signature is required.
+                  {isP2P
+                    ? "This is a computer-generated BookFry P2P Direct Order Bill. BookFry acts only as a discovery & record platform for pre-owned books; payment and handover are managed directly between buyer and seller."
+                    : "This is an official computer-generated tax invoice issued under BookFry Campus Peer Escrow Guarantee. No physical signature is required."}
                 </p>
               </div>
             </div>
@@ -394,7 +432,7 @@ export function TaxInvoiceDocument({ order }: TaxInvoiceDocumentProps) {
 
               <div className="flex justify-between py-3 border-t-2 border-slate-900 items-center">
                 <span className="font-serif text-base font-extrabold text-primary">
-                  Total Amount Paid:
+                  {isP2P ? "Direct Seller Total:" : "Total Amount Paid:"}
                 </span>
                 <span className="font-mono text-xl font-black text-secondary">
                   ₹{total.toFixed(2)}

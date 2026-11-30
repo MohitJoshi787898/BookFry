@@ -21,6 +21,7 @@ import {
   AdminStatBadge,
 } from './admin-modal';
 import { OrderReturnResolver } from './order-return-resolver';
+import { P2PContactCard } from '../orders/p2p-contact-card';
 
 interface OrderDetailModalProps {
   order: Order;
@@ -131,6 +132,31 @@ export function OrderDetailModal({ order, onClose }: OrderDetailModalProps) {
             ))}
           </div>
         </AdminDetailSection>
+
+        {/* Direct Contact Exchange (when Buyer / Seller contacts are present) */}
+        {(order.buyerContact || (order.sellerContacts && order.sellerContacts.length > 0)) && (
+          <AdminDetailSection title="Buyer &amp; Seller Direct Contact" icon={<Store className="h-4 w-4" />}>
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+              {order.buyerContact && (
+                <P2PContactCard
+                  roleLabel="Buyer"
+                  contact={order.buyerContact}
+                  orderNumber={order.orderNumber}
+                  items={order.items}
+                />
+              )}
+              {order.sellerContacts?.map((sc) => (
+                <P2PContactCard
+                  key={sc.userId}
+                  roleLabel="Seller"
+                  contact={sc}
+                  orderNumber={order.orderNumber}
+                  items={order.items.filter((it) => it.sellerId === sc.userId)}
+                />
+              ))}
+            </div>
+          </AdminDetailSection>
+        )}
 
         {/* 2-Column Split: Payment Telemetry & Delivery */}
         <div className="grid grid-cols-1 md:grid-cols-2 gap-4">

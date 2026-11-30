@@ -472,16 +472,43 @@ describe('Marketplace Complete Flows Audit & Verification Suite', () => {
   });
 
   // =========================================================================
-  // Scenario 7 & 8: Mixed Carts (New + Used, Same & Different Sellers)
+  // Scenario 7 & 8: New vs Old Cart Separation & Pure Used P2P Order Flow
   // =========================================================================
-  describe('Scenario 7 & 8 — Mixed Carts (New + Used)', () => {
-    it('should split mixed cart into New book paid order and Used book requests without charging for used books', async () => {
+  describe('Scenario 7 & 8 — Cart Separation & Pure Used P2P Order Flow', () => {
+    it('should reject mixed New + Used cart checkout', async () => {
       await CartModel.findOneAndUpdate(
         { userId: buyerId },
         {
           items: [
             { listingId: newBook1Seller1Id, quantity: 1, priceSnapshot: 850 },
-            { listingId: newBook3Seller2Id, quantity: 1, priceSnapshot: 920 },
+            { listingId: usedBook1Seller1Id, quantity: 1, priceSnapshot: 450 },
+          ],
+        },
+        { upsert: true }
+      );
+
+      const mixedRes = await request(app)
+        .post('/api/v1/orders/checkout-mixed')
+        .set('Authorization', `Bearer ${buyerToken}`)
+        .send({
+          shippingAddress: {
+            street: '10 Marine Drive',
+            city: 'Mumbai',
+            state: 'Maharashtra',
+            zipCode: '400020',
+            country: 'India',
+          },
+        });
+
+      expect(mixedRes.status).toBe(400);
+      expect(mixedRes.body.success).toBe(false);
+    });
+
+    it('should create a P2P order + bill for pure used books across multiple sellers without payment gateway', async () => {
+      await CartModel.findOneAndUpdate(
+        { userId: buyerId },
+        {
+          items: [
             { listingId: usedBook1Seller1Id, quantity: 1, priceSnapshot: 450 },
             { listingId: usedBook3Seller2Id, quantity: 1, priceSnapshot: 550 },
           ],
@@ -489,7 +516,7 @@ describe('Marketplace Complete Flows Audit & Verification Suite', () => {
         { upsert: true }
       );
 
-      const mixedRes = await request(app)
+      const usedRes = await request(app)
         .post('/api/v1/orders/checkout-mixed')
         .set('Authorization', `Bearer ${buyerToken}`)
         .send({
@@ -502,52 +529,17 @@ describe('Marketplace Complete Flows Audit & Verification Suite', () => {
           },
         });
 
-      expect(mixedRes.status).toBe(201);
-      expect(mixedRes.body.data.requiresPayment).toBe(true);
-
-      // New Order covers ONLY New Books (850 + 920 = 1770)
-      const newOrder = mixedRes.body.data.newOrder;
-      expect(newOrder.items.length).toBe(2);
-      expect(newOrder.subtotal).toBe(850 + 920);
-      expect(newOrder.subOrders.length).toBe(2);
-
-      // Used requests created for Seller 1 and Seller 2
-      const usedReqs = mixedRes.body.data.usedRequests;
-      expect(usedReqs.length).toBe(2);
+      expect(usedRes.status).toBe(201);
+      expect(usedRes.body.data.requiresPayment).toBe(false);
+      expect(usedRes.body.data.newOrder).toBeNull();
+      expect(usedRes.body.data.usedOrder).toBeDefined();
+      expect(usedRes.body.data.usedOrder.orderType).toBe('p2p_used');
+      expect(usedRes.body.data.usedOrder.subOrders.length).toBe(2);
+      expect(usedRes.body.data.usedRequests.length).toBe(2);
 
       // Cart is cleared after checkout
       const updatedCart = await CartModel.findOne({ userId: buyerId });
       expect(updatedCart?.items.length).toBe(0);
-    });
-
-    it('should handle pure used books cart checkout without requiring payment', async () => {
-      await CartModel.findOneAndUpdate(
-        { userId: buyerId },
-        {
-          items: [
-            { listingId: usedBook1Seller1Id, quantity: 1, priceSnapshot: 450 },
-          ],
-        },
-        { upsert: true }
-      );
-
-      const mixedRes = await request(app)
-        .post('/api/v1/orders/checkout-mixed')
-        .set('Authorization', `Bearer ${buyerToken}`)
-        .send({
-          shippingAddress: {
-            street: '10 Marine Drive',
-            city: 'Mumbai',
-            state: 'Maharashtra',
-            zipCode: '400020',
-            country: 'India',
-          },
-        });
-
-      expect(mixedRes.status).toBe(201);
-      expect(mixedRes.body.data.requiresPayment).toBe(false);
-      expect(mixedRes.body.data.newOrder).toBeNull();
-      expect(mixedRes.body.data.usedRequests.length).toBe(1);
     });
   });
 

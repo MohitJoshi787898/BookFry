@@ -1,7 +1,7 @@
 import { CartRepository } from './cart.repository';
 import { ListingRepository } from '../books/listing.repository';
 import { ICartDocument } from '../../models/cart.model';
-import { NotFoundError, ValidationError } from '../../utils/AppError';
+import { AppError, NotFoundError, ValidationError } from '../../utils/AppError';
 import { Cart, CartItem } from '@bookmarket/types';
 import mongoose from 'mongoose';
 
@@ -19,6 +19,26 @@ export class CartService {
     return listingIdField._id ? listingIdField._id.toString() : listingIdField.toString();
   }
 
+  private isNewBook(condition?: string): boolean {
+    return condition === 'new';
+  }
+
+  private async resolveCartConditionType(items: any[]): Promise<'new' | 'used' | null> {
+    for (const item of items) {
+      const populatedCond = (item.listingId as any)?.condition;
+      if (populatedCond) {
+        return this.isNewBook(populatedCond) ? 'new' : 'used';
+      }
+      const idStr = this.getListingIdStr(item.listingId);
+      if (!idStr) continue;
+      const listing = await this.listingRepository.findById(idStr);
+      if (listing && listing.status === 'active') {
+        return this.isNewBook(listing.condition) ? 'new' : 'used';
+      }
+    }
+    return null;
+  }
+
   async getOrCreateCart(userId: string): Promise<Cart> {
     let doc = await this.cartRepository.findByUserId(userId);
     if (!doc) {
@@ -27,7 +47,22 @@ export class CartService {
     return this.mapToDTO(doc);
   }
 
-  async addToCart(userId: string, listingId: string, quantity: number): Promise<Cart> {
+  async clearCart(userId: string): Promise<Cart> {
+    let doc = await this.cartRepository.findByUserId(userId);
+    if (!doc) {
+      doc = await this.cartRepository.create(userId);
+      return this.mapToDTO(doc);
+    }
+    const updated = await this.cartRepository.update(userId, []);
+    return this.mapToDTO(updated!);
+  }
+
+  async addToCart(
+    userId: string,
+    listingId: string,
+    quantity: number,
+    replaceCart: boolean = false
+  ): Promise<Cart> {
     let listing = await this.listingRepository.findById(listingId);
     if (!listing || listing.status !== 'active') {
       const activeListings = await this.listingRepository.findByCatalogId(listingId);
@@ -38,6 +73,13 @@ export class CartService {
 
     if (!listing || listing.status !== 'active') {
       throw new NotFoundError('Book listing not found or is inactive');
+    }
+
+    const sellerIdStr = (listing.sellerId as any)?._id
+      ? (listing.sellerId as any)._id.toString()
+      : listing.sellerId.toString();
+    if (sellerIdStr === userId) {
+      throw new ValidationError('You cannot add your own listed book to cart.');
     }
 
     const actualListingId = listing._id.toString();
@@ -51,7 +93,26 @@ export class CartService {
       cart = await this.cartRepository.create(userId);
     }
 
-    const items = [...cart.items];
+    const incomingType: 'new' | 'used' = this.isNewBook(listing.condition) ? 'new' : 'used';
+    let items = [...cart.items];
+
+    if (items.length > 0) {
+      const existingType = await this.resolveCartConditionType(items);
+      if (existingType && existingType !== incomingType) {
+        if (replaceCart) {
+          items = [];
+        } else {
+          throw new AppError(
+            existingType === 'new'
+              ? 'Your cart contains New books. You can buy either New books or Old (used) books at a time — please checkout or clear your cart first.'
+              : 'Your cart contains Old (used) books. You can buy either Old (used) books or New books at a time — please checkout or clear your cart first.',
+            409,
+            'CART_MIXED_CONDITION_NOT_ALLOWED'
+          );
+        }
+      }
+    }
+
     const existingIndex = items.findIndex(
       (item) => this.getListingIdStr(item.listingId) === actualListingId
     );
@@ -142,6 +203,7 @@ export class CartService {
     if (!cart) cart = await this.cartRepository.create(userId);
 
     const items = [...cart.items];
+    let activeCartType = await this.resolveCartConditionType(items);
 
     for (const guestItem of guestItems) {
       let listing = await this.listingRepository.findById(guestItem.listingId);
@@ -152,6 +214,18 @@ export class CartService {
         }
       }
       if (!listing || listing.status !== 'active') continue;
+
+      const sellerIdStr = (listing.sellerId as any)?._id
+        ? (listing.sellerId as any)._id.toString()
+        : listing.sellerId.toString();
+      if (sellerIdStr === userId) continue;
+
+      const itemType: 'new' | 'used' = this.isNewBook(listing.condition) ? 'new' : 'used';
+      if (!activeCartType) {
+        activeCartType = itemType;
+      } else if (activeCartType !== itemType) {
+        continue; // Enforce single-condition-type cart during guest-to-user merge
+      }
 
       const actualListingId = listing._id.toString();
 
@@ -181,6 +255,11 @@ export class CartService {
       .map((item) => {
         const listingDoc = item.listingId as any;
         const catalogDoc = listingDoc?.catalogId as any;
+        const sellerObj = listingDoc?.sellerId as any;
+        const sellerIdStr = sellerObj?._id
+          ? sellerObj._id.toString()
+          : sellerObj?.toString() ?? '';
+        const sellerAddr = sellerObj?.addresses?.[0];
         const idStr = listingDoc?._id ? listingDoc._id.toString() : listingDoc?.toString() ?? '';
         return {
           listingId: idStr,
@@ -193,7 +272,11 @@ export class CartService {
                 condition: listingDoc.condition,
                 price: listingDoc.price,
                 stock: listingDoc.stock,
-                sellerId: listingDoc.sellerId?.toString() ?? '',
+                sellerId: sellerIdStr,
+                sellerName:
+                  sellerObj?.sellerProfile?.storeName || sellerObj?.name || undefined,
+                sellerCity: listingDoc.city || sellerAddr?.city || undefined,
+                sellerState: listingDoc.state || sellerAddr?.state || undefined,
                 catalog: catalogDoc?._id
                   ? {
                       title: catalogDoc.title,
@@ -218,6 +301,7 @@ export class CartService {
 
   async getCartSummary(userId: string): Promise<{
     items: Array<CartItem & { isAvailable: boolean; currentPrice: number; priceChanged: boolean }>;
+    cartType: 'new' | 'used' | 'empty';
     subtotal: number;
     shippingFee: number;
     tax: number;
@@ -228,6 +312,9 @@ export class CartService {
     const enrichedItems: Array<CartItem & { isAvailable: boolean; currentPrice: number; priceChanged: boolean }> = [];
     const warnings: string[] = [];
     let subtotal = 0;
+    let newSubtotal = 0;
+    let hasNew = false;
+    let hasUsed = false;
 
     for (const item of cart.items) {
       let listing = await this.listingRepository.findById(item.listingId);
@@ -241,6 +328,9 @@ export class CartService {
       const isAvailable = Boolean(listing && listing.status === 'active' && listing.stock >= item.quantity);
       const currentPrice = listing?.price ?? item.priceSnapshot ?? 0;
       const priceChanged = Boolean(item.priceSnapshot && listing && listing.price !== item.priceSnapshot);
+      const cond = listing?.condition || item.listingDetail?.condition;
+      if (cond === 'new') hasNew = true;
+      else if (cond) hasUsed = true;
 
       if (!isAvailable) {
         const title = (item.listingDetail?.catalog as any)?.title || 'A book in your cart';
@@ -251,7 +341,9 @@ export class CartService {
       }
 
       if (isAvailable) {
-        subtotal += currentPrice * item.quantity;
+        const lineTotal = currentPrice * item.quantity;
+        subtotal += lineTotal;
+        if (cond === 'new') newSubtotal += lineTotal;
       }
 
       enrichedItems.push({
@@ -262,12 +354,15 @@ export class CartService {
       });
     }
 
-    const shippingFee = subtotal > 499 || subtotal === 0 ? 0 : 49;
-    const tax = parseFloat((subtotal * 0.08).toFixed(2));
+    const cartType: 'new' | 'used' | 'empty' =
+      cart.items.length === 0 ? 'empty' : hasNew && !hasUsed ? 'new' : 'used';
+    const shippingFee = cartType === 'new' ? (subtotal > 499 || subtotal === 0 ? 0 : 49) : 0;
+    const tax = cartType === 'new' ? parseFloat((newSubtotal * 0.08).toFixed(2)) : 0;
     const total = parseFloat((subtotal + shippingFee + tax).toFixed(2));
 
     return {
       items: enrichedItems,
+      cartType,
       subtotal,
       shippingFee,
       tax,

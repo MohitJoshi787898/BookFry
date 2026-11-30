@@ -1,20 +1,17 @@
 'use client';
 
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import { useRouter } from 'next/navigation';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import { useAuthStore } from '@/stores/auth.store';
 import { useAuthModalStore } from '@/stores/auth-modal.store';
 import { useCartStore } from '@/stores/cart.store';
 import { apiClient } from '@/lib/api-client';
-import { User, Address, Book, Order, UsedBookRequest } from '@bookmarket/types';
+import { User, Address, Book, Order, UsedBookRequest, CartItem } from '@bookmarket/types';
 import { Navbar } from '@/components/shared/navbar';
-import { Button } from '@/components/ui/button';
-import { Dialog } from '@/components/ui/dialog';
-import { Check, Package, Truck, MessageCircle } from 'lucide-react';
+import { Package, Truck, MessageCircle, AlertTriangle, Store } from 'lucide-react';
 import { toast } from '@/stores/toast.store';
 import { normalizeApiError } from '@/lib/error-normalizer';
-
 
 import { CartHeroHeader } from '@/components/cart/cart-hero-header';
 import { CartItemCard } from '@/components/cart/cart-item-card';
@@ -25,6 +22,8 @@ import { CartMobileStickyBar } from '@/components/cart/cart-mobile-sticky-bar';
 import { CartAddressModal } from '@/components/cart/cart-address-modal';
 import { CartEmptyState } from '@/components/cart/cart-empty-state';
 import { CartSkeleton } from '@/components/cart/cart-skeleton';
+import { CartP2PContactBox } from '@/components/cart/cart-p2p-contact-box';
+import { CartOrderSuccessModal } from '@/components/cart/cart-order-success-modal';
 
 const loadRazorpayScript = () =>
   new Promise<boolean>((resolve) => {
@@ -50,6 +49,8 @@ export default function CartPage() {
   const [appliedCoupon, setAppliedCoupon] = useState<string | null>(null);
   const [couponError, setCouponError] = useState<string | null>(null);
   const [validatedDiscountAmount, setValidatedDiscountAmount] = useState(0);
+  const [buyerPhone, setBuyerPhone] = useState('');
+  const [buyerNote, setBuyerNote] = useState('');
 
   const { data: profile } = useQuery<User>({
     queryKey: ['user-profile'],
@@ -72,7 +73,12 @@ export default function CartPage() {
       if (def?._id) setSelectedAddressId(def._id);
       else if (profile.addresses[0]?._id) setSelectedAddressId(profile.addresses[0]._id);
     }
-  }, [profile]);
+    if (profile?.phone && !buyerPhone) {
+      setBuyerPhone(profile.phone);
+    } else if (user?.phone && !buyerPhone) {
+      setBuyerPhone(user.phone);
+    }
+  }, [profile, user, buyerPhone]);
 
   const addToCartMutation = useMutation({
     mutationFn: (book: Book) => useCartStore.getState().addItem(isAuthenticated, book, 1),
@@ -102,9 +108,38 @@ export default function CartPage() {
     onSuccess: () => queryClient.invalidateQueries({ queryKey: ['user-profile'] }),
   });
 
+  const newItems = items.filter(
+    (i) => (i.listingDetail?.condition || i.bookDetail?.condition) === 'new'
+  );
+  const usedItems = items.filter(
+    (i) => (i.listingDetail?.condition || i.bookDetail?.condition) !== 'new'
+  );
+  const isMixedBlocked = newItems.length > 0 && usedItems.length > 0;
+  const isUsedOnly = usedItems.length > 0 && newItems.length === 0;
+
+  const groupedUsedSellers = useMemo(() => {
+    const groups = new Map<string, { sellerId: string; sellerName: string; city?: string; items: CartItem[] }>();
+    for (const item of usedItems) {
+      const sId = item.listingDetail?.sellerId || 'seller';
+      const sName = item.listingDetail?.sellerName || 'Verified Student Seller';
+      const city = item.listingDetail?.sellerCity;
+      if (!groups.has(sId)) {
+        groups.set(sId, { sellerId: sId, sellerName: sName, city, items: [] });
+      }
+      groups.get(sId)!.items.push(item);
+    }
+    return Array.from(groups.values());
+  }, [usedItems]);
+
+  const newSellerIds = Array.from(
+    new Set(newItems.map((i) => i.listingDetail?.sellerId || 'seller'))
+  );
+
   const checkoutMutation = useMutation({
     mutationFn: async (address: Address) => {
       const res = await apiClient<{
+        order?: Order | null;
+        usedOrder?: Order | null;
         usedRequests: UsedBookRequest[];
         newOrder: Order | null;
         requiresPayment: boolean;
@@ -118,9 +153,21 @@ export default function CartPage() {
             zipCode: address.zipCode,
             country: address.country,
           },
-          couponCode: appliedCoupon || undefined,
+          couponCode: isUsedOnly ? undefined : appliedCoupon || undefined,
+          buyerContact: isUsedOnly
+            ? {
+                phone: buyerPhone.trim() || undefined,
+                whatsappPhone: buyerPhone.trim() || undefined,
+                note: buyerNote.trim() || undefined,
+              }
+            : undefined,
         }),
       });
+
+      // Old / Used books: NO payment gateway opens — order & bill are created immediately
+      if (!res.requiresPayment) {
+        return { order: res.usedOrder || res.order || null };
+      }
 
       if (res.requiresPayment && res.newOrder) {
         const order = res.newOrder;
@@ -136,7 +183,7 @@ export default function CartPage() {
           const isLoaded = await loadRazorpayScript();
           if (!isLoaded) throw new Error('Razorpay SDK failed to load.');
 
-          return new Promise<{ order: Order; usedCount: number }>((resolve, reject) => {
+          return new Promise<{ order: Order }>((resolve, reject) => {
             const options = {
               key: paymentIntent.keyId,
               amount: paymentIntent.amount,
@@ -145,22 +192,23 @@ export default function CartPage() {
               description: `Payment for New Book Order #${order.orderNumber}`,
               image: '/logo.jpeg',
               order_id: paymentIntent.id,
-              handler: async (response: { razorpay_order_id: string; razorpay_payment_id: string; razorpay_signature: string }) => {
+              handler: async (response: {
+                razorpay_order_id: string;
+                razorpay_payment_id: string;
+                razorpay_signature: string;
+              }) => {
                 try {
-                  await apiClient('/payments/verify', { method: 'POST', body: JSON.stringify({ orderId: order.id, ...response }) });
-                  resolve({ order, usedCount: res.usedRequests.length });
+                  await apiClient('/payments/verify', {
+                    method: 'POST',
+                    body: JSON.stringify({ orderId: order.id, ...response }),
+                  });
+                  resolve({ order });
                 } catch (e) {
                   reject(e);
                 }
               },
-              prefill: {
-                name: user?.name || '',
-                email: user?.email || '',
-              },
-              notes: {
-                orderId: order.id,
-                orderNumber: order.orderNumber,
-              },
+              prefill: { name: user?.name || '', email: user?.email || '' },
+              notes: { orderId: order.id, orderNumber: order.orderNumber },
               theme: { color: '#F26522' },
               modal: { ondismiss: () => reject(new Error('Payment cancelled by user.')) },
             };
@@ -168,19 +216,23 @@ export default function CartPage() {
             const rzp = new (window as any).Razorpay(options);
             rzp.open();
           });
-        } else {
-          await apiClient('/payments/verify', {
-            method: 'POST',
-            body: JSON.stringify({ orderId: order.id, razorpay_payment_id: `pay_mock_${Math.random().toString(36).substring(2, 10)}` }),
-          });
-          return { order, usedCount: res.usedRequests.length };
         }
+
+        await apiClient('/payments/verify', {
+          method: 'POST',
+          body: JSON.stringify({
+            orderId: order.id,
+            razorpay_payment_id: `pay_mock_${Math.random().toString(36).substring(2, 10)}`,
+          }),
+        });
+        return { order };
       }
 
-      return { order: null, usedCount: res.usedRequests.length };
+      return { order: null };
     },
     onSuccess: (data) => {
       queryClient.invalidateQueries({ queryKey: ['cart'] });
+      useCartStore.getState().clearCart();
       useCartStore.getState().fetchCart(true);
       if (data.order) {
         setPlacedOrder(data.order);
@@ -189,29 +241,35 @@ export default function CartPage() {
     },
     onError: (err: unknown) => {
       const normalized = normalizeApiError(err);
-      toast.error(normalized.message, {
-        title: normalized.title || 'Checkout Failed',
-      });
+      toast.error(normalized.message, { title: normalized.title || 'Checkout Failed' });
     },
   });
 
   const subtotal = items.reduce((acc, i) => acc + i.quantity * i.priceSnapshot, 0);
-  const couponDiscountAmount = appliedCoupon ? validatedDiscountAmount : 0;
-  const shippingFee = subtotal > 499 || subtotal === 0 ? 0 : 49;
-  const estimatedTax = Math.max(0, subtotal - couponDiscountAmount) * 0.08;
-  const savings = couponDiscountAmount + subtotal * 0.15;
+  const couponDiscountAmount = !isUsedOnly && appliedCoupon ? validatedDiscountAmount : 0;
+  const shippingFee = isUsedOnly ? 0 : subtotal > 499 || subtotal === 0 ? 0 : 49;
+  const estimatedTax = isUsedOnly ? 0 : Math.max(0, subtotal - couponDiscountAmount) * 0.08;
+  const savings = isUsedOnly ? 0 : couponDiscountAmount + subtotal * 0.15;
   const total = Math.max(0, subtotal - couponDiscountAmount + shippingFee + estimatedTax);
   const activeAddress = profile?.addresses?.find((a) => a._id === selectedAddressId);
 
+  const handleResolveMixed = async (keep: 'new' | 'used') => {
+    const toRemove = keep === 'new' ? usedItems : newItems;
+    for (const item of toRemove) {
+      await removeItem(isAuthenticated, item.listingId || item.bookId || '');
+    }
+    toast.info(`Kept only ${keep === 'new' ? 'New' : 'Old (used)'} books in your cart.`);
+  };
+
   const handleApplyCoupon = async (code: string) => {
     const cleanCode = code.trim().toUpperCase();
-    if (!cleanCode) return;
+    if (!cleanCode || isUsedOnly) return;
     setCouponError(null);
     try {
-      const res = await apiClient<{ valid: boolean; coupon: { code: string; discountAmount: number } }>('/coupons/validate', {
-        method: 'POST',
-        body: JSON.stringify({ code: cleanCode, subtotal }),
-      });
+      const res = await apiClient<{ valid: boolean; coupon: { code: string; discountAmount: number } }>(
+        '/coupons/validate',
+        { method: 'POST', body: JSON.stringify({ code: cleanCode, subtotal }) }
+      );
       if (res?.valid && res.coupon) {
         setAppliedCoupon(res.coupon.code);
         setValidatedDiscountAmount(res.coupon.discountAmount);
@@ -220,32 +278,17 @@ export default function CartPage() {
         });
       }
     } catch {
-      if (cleanCode === 'BOOKFRYNEW') {
-        setAppliedCoupon('BOOKFRYNEW');
-        const disc = parseFloat((subtotal * 0.1).toFixed(2));
-        setValidatedDiscountAmount(disc);
-        toast.success(`Welcome promo active! 10% discount applied (₹${disc}).`, {
-          title: 'Promo Applied',
-        });
-      } else if (cleanCode === 'FESTIVE20') {
-        setAppliedCoupon('FESTIVE20');
-        const disc = parseFloat((subtotal * 0.2).toFixed(2));
-        setValidatedDiscountAmount(disc);
-        toast.success(`Festive discount active! 20% discount applied (₹${disc}).`, {
-          title: 'Promo Applied',
-        });
-      } else {
-        setCouponError('Invalid coupon code.');
-        setAppliedCoupon(null);
-        setValidatedDiscountAmount(0);
-        toast.warning('The promo code entered is invalid or has expired.', {
-          title: 'Invalid Coupon',
-        });
-      }
+      setCouponError('Invalid coupon code.');
+      setAppliedCoupon(null);
+      setValidatedDiscountAmount(0);
     }
   };
 
   const handleProceedCheckout = () => {
+    if (isMixedBlocked) {
+      toast.warning('Please keep either New books or Old books in your cart before checkout.');
+      return;
+    }
     if (!isAuthenticated) {
       useAuthModalStore.getState().openModal('login', '/cart');
       return;
@@ -258,36 +301,18 @@ export default function CartPage() {
   };
 
   const handleShareCart = () => {
-    const summary = items.map((i) => `${i.bookDetail?.title || 'Book'} x ${i.quantity}`).join('\n');
+    const summary = items.map((i) => `${i.listingDetail?.catalog?.title || i.bookDetail?.title || 'Book'} x ${i.quantity}`).join('\n');
     if (navigator.clipboard) {
-      navigator.clipboard.writeText(`My BookFry Vault Cart:\n${summary}`);
-      toast.success('Your cart items have been copied to your clipboard.', {
-        title: 'Cart Shared',
-      });
+      navigator.clipboard.writeText(`My BookFry Cart:\n${summary}`);
+      toast.success('Your cart items have been copied to your clipboard.', { title: 'Cart Shared' });
     }
   };
-
-  const newItems = items.filter(
-    (i) => (i.listingDetail?.condition || i.bookDetail?.condition) === 'new'
-  );
-  const usedItems = items.filter(
-    (i) => (i.listingDetail?.condition || i.bookDetail?.condition) !== 'new'
-  );
-
-  const newSellerIds = Array.from(
-    new Set(
-      newItems.map(
-        (i) => i.listingDetail?.sellerId || (i as { sellerId?: string }).sellerId || 'seller'
-      )
-    )
-  );
-  const isMultiSeller = newSellerIds.length > 1;
 
   return (
     <div className="flex flex-col min-h-screen bg-background text-foreground font-sans">
       <Navbar />
 
-      <main className="flex-grow w-full px-4 sm:px-6 lg:px-8 xl:px-12 2xl:px-16 py-6">
+      <main className="flex-grow w-full px-4 sm:px-6 lg:px-8 xl:px-12 2xl:px-16 py-6 pb-28 lg:pb-8">
         <CartHeroHeader itemCount={items.length} onShareCart={handleShareCart} />
 
         {isCartLoading && items.length === 0 ? (
@@ -300,42 +325,65 @@ export default function CartPage() {
           />
         ) : (
           <div className="grid grid-cols-1 lg:grid-cols-12 gap-8 items-start">
-            {/* Left Column: Items + Progress + Coupon */}
             <div className="lg:col-span-8 space-y-4">
-              <CartFreeShippingBar subtotal={subtotal} />
-              <CartCouponSection
-                appliedCoupon={appliedCoupon}
-                couponError={couponError}
-                onApplyCoupon={handleApplyCoupon}
-                onRemoveCoupon={() => {
-                  setAppliedCoupon(null);
-                  setValidatedDiscountAmount(0);
-                }}
-              />
-
-              {/* Multi-Seller Shipment Advisory */}
-              {isMultiSeller && (
-                <div className="p-4 rounded-2xl bg-brand/10 border border-brand/20 flex items-start gap-3 text-xs text-foreground font-sans">
-                  <div className="p-1.5 rounded-xl bg-brand text-brand-foreground shrink-0 mt-0.5">
-                    <Package className="h-4 w-4" />
+              {isMixedBlocked && (
+                <div className="p-4 rounded-2xl bg-warning/10 border border-warning/30 space-y-3 text-xs">
+                  <div className="flex items-start gap-2.5">
+                    <AlertTriangle className="h-4 w-4 text-warning shrink-0 mt-0.5" />
+                    <div className="space-y-1">
+                      <p className="font-extrabold text-foreground">
+                        New Books &amp; Old Books Cannot Be Purchased Together
+                      </p>
+                      <p className="text-muted-foreground">
+                        New books use online checkout while old books are direct buyer–seller deals. Choose which set to keep:
+                      </p>
+                    </div>
                   </div>
-                  <div className="space-y-1">
-                    <p className="font-extrabold text-brand">Multi-Seller Order Notice</p>
-                    <p className="text-muted-foreground leading-relaxed">
-                      Your cart contains new books from <strong>{newSellerIds.length} different sellers</strong>. Your books will be dispatched in <strong>{newSellerIds.length} separate parcels</strong> with individual tracking numbers.
-                    </p>
+                  <div className="flex flex-wrap gap-2">
+                    <button
+                      onClick={() => handleResolveMixed('new')}
+                      className="px-3.5 py-2 rounded-xl bg-primary text-primary-foreground font-bold cursor-pointer"
+                    >
+                      Keep New Books Only ({newItems.length})
+                    </button>
+                    <button
+                      onClick={() => handleResolveMixed('used')}
+                      className="px-3.5 py-2 rounded-xl bg-secondary text-secondary-foreground font-bold cursor-pointer"
+                    >
+                      Keep Old Books Only ({usedItems.length})
+                    </button>
                   </div>
                 </div>
               )}
 
-              {/* New Books Section */}
+              {!isUsedOnly && <CartFreeShippingBar subtotal={subtotal} />}
+
+              {!isUsedOnly && (
+                <CartCouponSection
+                  appliedCoupon={appliedCoupon}
+                  couponError={couponError}
+                  onApplyCoupon={handleApplyCoupon}
+                  onRemoveCoupon={() => {
+                    setAppliedCoupon(null);
+                    setValidatedDiscountAmount(0);
+                  }}
+                />
+              )}
+
+              {!isUsedOnly && newSellerIds.length > 1 && (
+                <div className="p-4 rounded-2xl bg-primary/10 border border-primary/20 flex items-start gap-3 text-xs">
+                  <Package className="h-4 w-4 text-primary shrink-0 mt-0.5" />
+                  <p className="text-muted-foreground">
+                    Your cart contains new books from <strong>{newSellerIds.length} different sellers</strong>. They will ship in separate parcels with individual tracking.
+                  </p>
+                </div>
+              )}
+
               {newItems.length > 0 && (
                 <div className="space-y-3">
-                  <div className="flex items-center justify-between px-1">
-                    <h3 className="text-xs font-extrabold uppercase tracking-wider text-muted-foreground flex items-center gap-1.5 font-mono">
-                      <Truck className="h-3.5 w-3.5 text-primary" /> New Books — Online Payment ({newItems.length})
-                    </h3>
-                  </div>
+                  <h3 className="text-xs font-extrabold uppercase tracking-wider text-muted-foreground flex items-center gap-1.5 font-mono px-1">
+                    <Truck className="h-3.5 w-3.5 text-primary" /> New Books — Online Gateway Checkout ({newItems.length})
+                  </h3>
                   {newItems.map((item) => (
                     <CartItemCard
                       key={item.listingId || item.bookId}
@@ -348,38 +396,60 @@ export default function CartPage() {
                 </div>
               )}
 
-              {/* Used Books Section */}
               {usedItems.length > 0 && (
-                <div className="space-y-3 pt-2">
-                  <div className="flex items-center justify-between px-1">
-                    <h3 className="text-xs font-extrabold uppercase tracking-wider text-muted-foreground flex items-center gap-1.5 font-mono">
-                      <MessageCircle className="h-3.5 w-3.5 text-brand" /> Used Books — Direct Seller Request ({usedItems.length})
-                    </h3>
-                  </div>
-                  <div className="p-3 rounded-2xl bg-muted/60 border border-border/80 text-xs text-muted-foreground">
-                    <p className="leading-relaxed">
-                      💡 <strong>P2P Direct Contact:</strong> Used books do not require online payment. Sellers will receive your request and contact you directly via WhatsApp / Email.
-                    </p>
-                  </div>
-                  {usedItems.map((item) => (
-                    <CartItemCard
-                      key={item.listingId || item.bookId}
-                      item={item}
-                      isLoading={isCartLoading}
-                      onQtyChange={(key, cur, chg) => updateQuantity(isAuthenticated, key, cur + chg)}
-                      onRemove={(key) => removeItem(isAuthenticated, key)}
+                <div className="space-y-4">
+                  <h3 className="text-xs font-extrabold uppercase tracking-wider text-muted-foreground flex items-center gap-1.5 font-mono px-1">
+                    <MessageCircle className="h-3.5 w-3.5 text-secondary" /> Old Books — Direct Buyer–Seller Deals ({usedItems.length})
+                  </h3>
+
+                  {isUsedOnly && (
+                    <CartP2PContactBox
+                      phone={buyerPhone}
+                      note={buyerNote}
+                      sellerCount={groupedUsedSellers.length}
+                      onPhoneChange={setBuyerPhone}
+                      onNoteChange={setBuyerNote}
                     />
+                  )}
+
+                  {groupedUsedSellers.length > 1 && (
+                    <div className="p-3.5 rounded-2xl bg-secondary/10 border border-secondary/25 text-xs text-foreground">
+                      <strong>{groupedUsedSellers.length} Different Sellers Selected:</strong> BookFry will create 1 order &amp; bill containing separate sub-deals so you can contact each seller directly via WhatsApp or Email.
+                    </div>
+                  )}
+
+                  {groupedUsedSellers.map((group) => (
+                    <div key={group.sellerId} className="space-y-2.5">
+                      <div className="flex items-center justify-between px-3 py-2 rounded-xl bg-muted/50 border border-border/70 text-xs">
+                        <span className="font-bold text-foreground flex items-center gap-1.5">
+                          <Store className="h-3.5 w-3.5 text-secondary" />
+                          <span>Seller: {group.sellerName}</span>
+                          {group.city && <span className="text-muted-foreground">({group.city})</span>}
+                        </span>
+                        <span className="font-mono font-bold text-secondary">
+                          Subtotal: ₹{group.items.reduce((s, it) => s + it.priceSnapshot * it.quantity, 0).toFixed(0)}
+                        </span>
+                      </div>
+                      {group.items.map((item) => (
+                        <CartItemCard
+                          key={item.listingId || item.bookId}
+                          item={item}
+                          isLoading={isCartLoading}
+                          onQtyChange={(key, cur, chg) => updateQuantity(isAuthenticated, key, cur + chg)}
+                          onRemove={(key) => removeItem(isAuthenticated, key)}
+                        />
+                      ))}
+                    </div>
                   ))}
                 </div>
               )}
             </div>
 
-            {/* Right Column: Order Summary */}
             <div className="lg:col-span-4">
               <CartOrderSummary
                 itemCount={items.length}
                 subtotal={subtotal}
-                appliedCoupon={appliedCoupon}
+                appliedCoupon={isUsedOnly ? null : appliedCoupon}
                 couponDiscountAmount={couponDiscountAmount}
                 shippingFee={shippingFee}
                 estimatedTax={estimatedTax}
@@ -387,6 +457,9 @@ export default function CartPage() {
                 total={total}
                 activeAddress={activeAddress}
                 isCheckingOut={checkoutMutation.isPending}
+                isUsedOnly={isUsedOnly}
+                isMixedBlocked={isMixedBlocked}
+                sellerCount={groupedUsedSellers.length || newSellerIds.length || 1}
                 onProceedCheckout={handleProceedCheckout}
                 onChangeAddressClick={() => setIsAddressModalOpen(true)}
               />
@@ -395,23 +468,23 @@ export default function CartPage() {
         )}
       </main>
 
-      {/* Mobile Bottom Sticky Bar */}
       {items.length > 0 && (
         <CartMobileStickyBar
           itemCount={items.length}
           subtotal={subtotal}
-          appliedCoupon={appliedCoupon}
+          appliedCoupon={isUsedOnly ? null : appliedCoupon}
           couponDiscountAmount={couponDiscountAmount}
           shippingFee={shippingFee}
           estimatedTax={estimatedTax}
           savings={savings}
           total={total}
           isCheckingOut={checkoutMutation.isPending}
+          isUsedOnly={isUsedOnly}
+          isMixedBlocked={isMixedBlocked}
           onProceedCheckout={handleProceedCheckout}
         />
       )}
 
-      {/* Address Selection Modal */}
       <CartAddressModal
         isOpen={isAddressModalOpen}
         addresses={profile?.addresses || []}
@@ -426,43 +499,18 @@ export default function CartPage() {
         isSaving={addAddressMutation.isPending}
       />
 
-      {/* Order Confirmation Modal */}
-      <Dialog
+      <CartOrderSuccessModal
         isOpen={isCheckoutModalOpen}
+        order={placedOrder}
         onClose={() => {
           setIsCheckoutModalOpen(false);
-          router.push('/account/orders');
+          router.push(placedOrder ? `/account/orders/${placedOrder.id}` : '/account/orders');
         }}
-        title="Order Placed Successfully! 🎉"
-        size="sm"
-      >
-        <div className="flex flex-col items-center text-center space-y-5 font-sans py-2">
-          <div className="h-20 w-20 bg-success/15 border border-success/30 rounded-3xl flex items-center justify-center text-success">
-            <Check className="h-10 w-10" />
-          </div>
-          <div className="space-y-2 w-full">
-            {placedOrder && (
-              <p className="text-xs font-extrabold text-primary uppercase tracking-wider bg-primary/10 border border-primary/20 px-3.5 py-1.5 rounded-2xl inline-block font-mono">
-                Order #{placedOrder.orderNumber}
-              </p>
-            )}
-            <p className="text-xs sm:text-sm text-muted-foreground leading-relaxed">
-              Your order is verified & confirmed! Track delivery status and peer escrow details in your dashboard.
-            </p>
-          </div>
-          <Button
-            variant="primary"
-            fullWidth
-            onClick={() => {
-              setIsCheckoutModalOpen(false);
-              router.push('/account/orders');
-            }}
-            className="py-3 rounded-2xl font-extrabold text-xs uppercase tracking-wider shadow-md"
-          >
-            Track Order Status
-          </Button>
-        </div>
-      </Dialog>
+        onViewOrders={() => {
+          setIsCheckoutModalOpen(false);
+          router.push(placedOrder ? `/account/orders/${placedOrder.id}` : '/account/orders');
+        }}
+      />
     </div>
   );
 }

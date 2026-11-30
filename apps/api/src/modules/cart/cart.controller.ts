@@ -15,11 +15,18 @@ export class CartController {
     res.status(200).json(ApiResponse.success(cart));
   };
 
+  clear = async (req: Request, res: Response): Promise<void> => {
+    const userId = req.user!.id;
+    const cart = await this.cartService.clearCart(userId);
+    res.status(200).json(ApiResponse.success(cart));
+  };
+
   addItem = async (req: Request, res: Response): Promise<void> => {
     const userId = req.user!.id;
     const targetListingId = req.body.listingId || req.body.bookId;
     const quantity = req.body.quantity;
-    const cart = await this.cartService.addToCart(userId, targetListingId, quantity);
+    const replaceCart = Boolean(req.body.replaceCart);
+    const cart = await this.cartService.addToCart(userId, targetListingId, quantity, replaceCart);
     res.status(200).json(ApiResponse.success(cart));
   };
 

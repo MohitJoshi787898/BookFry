@@ -10,8 +10,8 @@ import { sseManager } from '../notifications/sse.manager';
 import { getCourierProvider } from './logistics/courier-provider.factory';
 import { EmailService } from '../../services/email.service';
 import { UserModel } from '../../models/user.model';
-import { NotFoundError, ValidationError, UnauthorizedError } from '../../utils/AppError';
-import { Order, OrderStatus } from '@bookmarket/types';
+import { AppError, NotFoundError, ValidationError, UnauthorizedError } from '../../utils/AppError';
+import { ContactParty, Order, OrderStatus } from '@bookmarket/types';
 import mongoose from 'mongoose';
 
 /** Default return window in days — can be surfaced to admin settings later */
@@ -40,7 +40,8 @@ export class OrdersService {
     orderNumber: string,
     orderItems: any[],
     totalSubtotal: number,
-    totalShippingFee: number
+    totalShippingFee: number,
+    isP2PUsed: boolean = false
   ): any[] {
     const sellerMap = new Map<string, any[]>();
     for (const item of orderItems) {
@@ -56,14 +57,14 @@ export class OrdersService {
     for (const [sellerIdStr, sItems] of sellerMap.entries()) {
       const sSubtotal = sItems.reduce((acc, it) => acc + it.price * it.quantity, 0);
       const sRatio = totalSubtotal > 0 ? sSubtotal / totalSubtotal : 1 / sellerMap.size;
-      const sShipping = parseFloat((totalShippingFee * sRatio).toFixed(2));
-      
-      // New books: 8% GST & 10% commission. Used books: 0% GST & 0% commission (P2P student circular economy).
+      const sShipping = isP2PUsed ? 0 : parseFloat((totalShippingFee * sRatio).toFixed(2));
+
+      // New books: 8% GST & 10% commission. Used books: 0% GST & 0% commission (P2P direct deal).
       let sTax = 0;
       let sPayout = 0;
       for (const it of sItems) {
         const itTotal = it.price * it.quantity;
-        if (it.condition === 'new') {
+        if (it.condition === 'new' && !isP2PUsed) {
           sTax += itTotal * 0.08;
           sPayout += itTotal * 0.90;
         } else {
@@ -73,6 +74,7 @@ export class OrdersService {
       const sTaxFixed = parseFloat(sTax.toFixed(2));
       const sPayoutFixed = parseFloat(sPayout.toFixed(2));
       const sTotal = parseFloat((sSubtotal + sShipping + sTaxFixed).toFixed(2));
+      const initialStatus: OrderStatus = isP2PUsed ? 'confirmed' : 'pending';
 
       subOrders.push({
         _id: new mongoose.Types.ObjectId(),
@@ -84,12 +86,14 @@ export class OrdersService {
         tax: sTaxFixed,
         total: sTotal,
         sellerPayout: sPayoutFixed,
-        status: 'pending',
+        status: initialStatus,
         shippingDetails: {},
         timeline: [
           {
-            status: 'pending',
-            note: 'Package created, awaiting payment',
+            status: initialStatus,
+            note: isP2PUsed
+              ? 'Direct P2P order confirmed — connect with seller via WhatsApp, Email, or Phone.'
+              : 'Package created, awaiting payment',
             timestamp: new Date(),
           },
         ],
@@ -99,48 +103,57 @@ export class OrdersService {
     return subOrders;
   }
 
-  async createOrder(
-    buyerId: string,
-    shippingAddress: {
-      street: string;
-      city: string;
-      state: string;
-      zipCode: string;
-      country: string;
-    },
-    couponCode?: string
-  ): Promise<Order> {
-    const cart = await this.cartRepository.findByUserId(buyerId);
-    if (!cart || cart.items.length === 0) {
-      throw new ValidationError('Your cart is empty');
+  private async loadAndValidateCartListings(buyerId: string, cartItems: any[]) {
+    const resolved: Array<{ item: any; listing: any }> = [];
+    let hasNew = false;
+    let hasUsed = false;
+
+    for (const item of cartItems) {
+      const listingIdStr = (item.listingId as any)?._id
+        ? (item.listingId as any)._id.toString()
+        : (item as any).bookId
+        ? (item as any).bookId.toString()
+        : item.listingId?.toString() ?? '';
+
+      const listing = await this.listingRepository.findById(listingIdStr);
+      if (!listing || listing.status !== 'active') {
+        throw new NotFoundError('Book listing is no longer available');
+      }
+
+      const sellerIdStr = (listing.sellerId as any)?._id
+        ? (listing.sellerId as any)._id.toString()
+        : listing.sellerId.toString();
+      if (sellerIdStr === buyerId) {
+        throw new ValidationError('You cannot purchase your own listed book.');
+      }
+
+      if (listing.condition === 'new') hasNew = true;
+      else hasUsed = true;
+
+      resolved.push({ item, listing });
     }
 
+    if (hasNew && hasUsed) {
+      throw new AppError(
+        'You can buy either New books or Old (used) books at a time, not both together. Please checkout or remove one category from your cart.',
+        400,
+        'CART_MIXED_CONDITION_NOT_ALLOWED'
+      );
+    }
+
+    return { resolved, isUsedOnly: hasUsed && !hasNew };
+  }
+
+  private async decrementListingsAtomically(
+    resolvedItems: Array<{ item: any; listing: any }>
+  ): Promise<{ orderItems: any[]; subtotal: number }> {
     const orderItems: any[] = [];
-    const decrementedListingIds: Array<{ listingId: string; quantity: number }> = [];
+    const decremented: Array<{ listingId: string; quantity: number }> = [];
     let subtotal = 0;
 
     try {
-      for (const item of cart.items) {
-        const listingIdStr = (item.listingId as any)?._id
-          ? (item.listingId as any)._id.toString()
-          : (item as any).bookId
-          ? (item as any).bookId.toString()
-          : item.listingId?.toString() ?? '';
-
-        // Pre-fetch listing for validation (ownership check, populate catalogId)
-        const listing = await this.listingRepository.findById(listingIdStr);
-        if (!listing || listing.status !== 'active') {
-          throw new NotFoundError(`Book listing is no longer available`);
-        }
-
+      for (const { item, listing } of resolvedItems) {
         const catalogDoc = listing.catalogId as any;
-
-        if (listing.sellerId.toString() === buyerId) {
-          throw new ValidationError(`You cannot purchase your own listed book.`);
-        }
-
-        // Atomic stock decrement — prevents oversell race condition.
-        // If stock < quantity, the filter won't match and updatedListing will be null.
         const updatedListing = await BookListingModel.findOneAndUpdate(
           {
             _id: listing._id,
@@ -170,8 +183,7 @@ export class OrdersService {
           );
         }
 
-        decrementedListingIds.push({ listingId: listing._id.toString(), quantity: item.quantity });
-
+        decremented.push({ listingId: listing._id.toString(), quantity: item.quantity });
         const price = listing.price;
         subtotal += price * item.quantity;
 
@@ -186,8 +198,7 @@ export class OrdersService {
         });
       }
     } catch (err) {
-      // Rollback any atomically-decremented stocks before the point of failure
-      for (const { listingId, quantity } of decrementedListingIds) {
+      for (const { listingId, quantity } of decremented) {
         try {
           await BookListingModel.findOneAndUpdate(
             { _id: listingId },
@@ -195,7 +206,9 @@ export class OrdersService {
               {
                 $set: {
                   stock: { $add: ['$stock', quantity] },
-                  status: { $cond: { if: { $eq: ['$status', 'sold'] }, then: 'active', else: '$status' } },
+                  status: {
+                    $cond: { if: { $eq: ['$status', 'sold'] }, then: 'active', else: '$status' },
+                  },
                 },
               },
             ]
@@ -206,6 +219,264 @@ export class OrdersService {
       }
       throw err;
     }
+
+    return { orderItems, subtotal };
+  }
+
+  private async createP2PUsedOrder(
+    buyerId: string,
+    resolvedItems: Array<{ item: any; listing: any }>,
+    shippingAddress: {
+      street: string;
+      city: string;
+      state: string;
+      zipCode: string;
+      country: string;
+    },
+    buyerContactOverride?: { phone?: string; whatsappPhone?: string; note?: string }
+  ): Promise<{ order: Order; usedRequests: any[] }> {
+    const buyerUser = await UserModel.findById(buyerId);
+    if (!buyerUser) {
+      throw new NotFoundError('Buyer account profile not found.');
+    }
+
+    const { orderItems, subtotal } = await this.decrementListingsAtomically(resolvedItems);
+    const orderNumber = this.generateOrderNumber();
+    const subOrders = this.buildSubOrders(orderNumber, orderItems, subtotal, 0, true);
+
+    const buyerContact = {
+      name: buyerUser.name,
+      email: buyerUser.email,
+      phone: buyerContactOverride?.phone || buyerUser.phone || undefined,
+      whatsappPhone:
+        buyerContactOverride?.whatsappPhone ||
+        buyerContactOverride?.phone ||
+        buyerUser.phone ||
+        undefined,
+      note: buyerContactOverride?.note || undefined,
+    };
+
+    const orderDoc = await this.ordersRepository.create({
+      orderNumber,
+      buyerId: new mongoose.Types.ObjectId(buyerId),
+      orderType: 'p2p_used',
+      paymentMode: 'direct_p2p',
+      buyerContact,
+      items: orderItems,
+      subOrders,
+      shippingAddress,
+      subtotal,
+      discountAmount: 0,
+      shippingFee: 0,
+      tax: 0,
+      total: parseFloat(subtotal.toFixed(2)),
+      currency: 'INR',
+      status: 'confirmed',
+      paymentStatus: 'direct_p2p',
+      timeline: [
+        {
+          status: 'confirmed',
+          note: 'Direct P2P old-book order placed. Portal payment skipped — buyer & seller connect directly via WhatsApp, Email, or Phone.',
+          timestamp: new Date(),
+        },
+      ],
+    });
+
+    // Also create auto-unlocked UsedBookRequest records grouped by seller for inquiry tracking
+    let usedRequests: any[] = [];
+    try {
+      const { UsedBookRequestsService } = await import('../used-book-requests/used-book-requests.service');
+      const usedRequestsService = new UsedBookRequestsService();
+      usedRequests = await usedRequestsService.createBatchRequests(buyerId, {
+        listingIds: resolvedItems.map(({ listing }) => listing._id.toString()),
+        phone: buyerContact.phone,
+        whatsappPhone: buyerContact.whatsappPhone,
+        note: buyerContact.note,
+        autoUnlockContacts: true,
+      });
+    } catch (reqErr) {
+      console.warn('[P2P UsedBookRequest Sync Warning]:', reqErr);
+    }
+
+    await this.cartRepository.update(buyerId, []);
+
+    // Non-blocking notifications & emails for buyer and each seller
+    setImmediate(async () => {
+      try {
+        const notificationsService = new NotificationsService();
+        const emailService = new EmailService();
+
+        await notificationsService.createNotification(
+          buyerId,
+          'p2p_order_placed',
+          'Direct Old-Book Order Confirmed!',
+          `Order #${orderNumber} placed. Connect directly with your seller(s) via WhatsApp or Email to complete handover.`,
+          { orderId: orderDoc._id.toString(), orderNumber }
+        );
+
+        for (const sub of subOrders) {
+          const sellerIdStr = sub.sellerId.toString();
+          const titles = sub.items.map((it: any) => it.title).join(', ');
+          await notificationsService.createNotification(
+            sellerIdStr,
+            'p2p_new_order',
+            'New Direct Old-Book Order!',
+            `${buyerUser.name} ordered your old book(s) (${titles}) under #${orderNumber}. Contact them via WhatsApp or Email!`,
+            { orderId: orderDoc._id.toString(), orderNumber }
+          );
+
+          const sellerUser = await UserModel.findById(sellerIdStr);
+          if (sellerUser) {
+            await emailService.sendUsedBookRequestToSeller(
+              sellerUser.email,
+              sellerUser.name,
+              orderNumber,
+              titles,
+              buyerUser.name,
+              buyerUser.email,
+              buyerContact.phone
+            );
+          }
+        }
+      } catch (notifErr) {
+        console.warn('[P2P Order Notification Warning]:', notifErr);
+      }
+    });
+
+    const dto = this.mapToDTO(orderDoc);
+    const [enriched] = await this.enrichOrdersWithContacts([dto], {
+      includeBuyerContact: true,
+      includeSellerContacts: true,
+    });
+
+    return { order: enriched, usedRequests };
+  }
+
+  private async enrichOrdersWithContacts(
+    orders: Order[],
+    options: { includeBuyerContact: boolean; includeSellerContacts: boolean; publicMasked?: boolean }
+  ): Promise<Order[]> {
+    if (orders.length === 0) return orders;
+
+    const sellerIds = new Set<string>();
+    const buyerIds = new Set<string>();
+    for (const ord of orders) {
+      buyerIds.add(ord.buyerId);
+      for (const sub of ord.subOrders || []) {
+        if (sub.sellerId) sellerIds.add(sub.sellerId);
+      }
+      for (const it of ord.items || []) {
+        if (it.sellerId) sellerIds.add(it.sellerId);
+      }
+    }
+
+    const [sellers, buyers] = await Promise.all([
+      options.includeSellerContacts && sellerIds.size > 0
+        ? UserModel.find({ _id: { $in: Array.from(sellerIds) } })
+            .select('name email phone sellerProfile.storeName addresses')
+            .lean()
+        : Promise.resolve([]),
+      options.includeBuyerContact && buyerIds.size > 0
+        ? UserModel.find({ _id: { $in: Array.from(buyerIds) } })
+            .select('name email phone addresses')
+            .lean()
+        : Promise.resolve([]),
+    ]);
+
+    const sellerMap = new Map<string, ContactParty>();
+    for (const s of sellers as any[]) {
+      const addr = s.addresses?.[0];
+      sellerMap.set(s._id.toString(), {
+        userId: s._id.toString(),
+        name: s.name,
+        storeName: s.sellerProfile?.storeName || s.name,
+        email: options.publicMasked ? undefined : s.email,
+        phone: options.publicMasked ? undefined : s.phone,
+        whatsappPhone: options.publicMasked ? undefined : s.phone,
+        city: addr?.city,
+        state: addr?.state,
+      });
+    }
+
+    const buyerMap = new Map<string, any>();
+    for (const b of buyers as any[]) {
+      buyerMap.set(b._id.toString(), b);
+    }
+
+    return orders.map((ord) => {
+      const next: Order = { ...ord };
+
+      if (!options.includeBuyerContact || options.publicMasked) {
+        delete next.buyerContact;
+      } else if (!next.buyerContact) {
+        const b = buyerMap.get(ord.buyerId);
+        if (b) {
+          next.buyerContact = {
+            userId: b._id.toString(),
+            name: b.name,
+            email: b.email,
+            phone: b.phone,
+            whatsappPhone: b.phone,
+          };
+        }
+      }
+
+      if (options.includeSellerContacts) {
+        const contactsBySeller = new Map<string, ContactParty>();
+        next.subOrders = (ord.subOrders || []).map((sub) => {
+          const contact = sellerMap.get(sub.sellerId);
+          if (contact) contactsBySeller.set(sub.sellerId, contact);
+          return {
+            ...sub,
+            sellerName: contact?.storeName || contact?.name || sub.sellerName,
+            sellerCity: contact?.city || sub.sellerCity,
+            sellerContact: contact,
+          };
+        });
+        for (const it of ord.items || []) {
+          const contact = sellerMap.get(it.sellerId);
+          if (contact && !contactsBySeller.has(it.sellerId)) {
+            contactsBySeller.set(it.sellerId, contact);
+          }
+        }
+        next.sellerContacts = Array.from(contactsBySeller.values());
+      } else {
+        delete next.sellerContacts;
+      }
+
+      return next;
+    });
+  }
+
+  async createOrder(
+    buyerId: string,
+    shippingAddress: {
+      street: string;
+      city: string;
+      state: string;
+      zipCode: string;
+      country: string;
+    },
+    couponCode?: string,
+    buyerContactOverride?: { phone?: string; whatsappPhone?: string; note?: string }
+  ): Promise<Order> {
+    const cart = await this.cartRepository.findByUserId(buyerId);
+    if (!cart || cart.items.length === 0) {
+      throw new ValidationError('Your cart is empty');
+    }
+
+    const { resolved, isUsedOnly } = await this.loadAndValidateCartListings(buyerId, cart.items);
+    if (isUsedOnly) {
+      const { order } = await this.createP2PUsedOrder(
+        buyerId,
+        resolved,
+        shippingAddress,
+        buyerContactOverride
+      );
+      return order;
+    }
+
+    const { orderItems, subtotal } = await this.decrementListingsAtomically(resolved);
 
     let discountAmount = 0;
     let appliedCouponCode: string | undefined = undefined;
@@ -227,26 +498,17 @@ export class OrdersService {
 
     const discountedSubtotal = Math.max(0, subtotal - discountAmount);
     const shippingFee = discountedSubtotal > 499 || discountedSubtotal === 0 ? 0 : 49;
-
-    // Tax is charged strictly on new retail items; used books are 0% GST (P2P student circular economy)
-    let newBooksSubtotal = 0;
-    for (const it of orderItems) {
-      if (it.condition === 'new') {
-        newBooksSubtotal += it.price * it.quantity;
-      }
-    }
-    const discountRatio = subtotal > 0 ? discountedSubtotal / subtotal : 1;
-    const discountedNewSubtotal = newBooksSubtotal * discountRatio;
-    const tax = parseFloat((discountedNewSubtotal * 0.08).toFixed(2));
+    const tax = parseFloat((discountedSubtotal * 0.08).toFixed(2));
     const total = parseFloat((discountedSubtotal + shippingFee + tax).toFixed(2));
 
     const orderNumber = this.generateOrderNumber();
-
-    const subOrders = this.buildSubOrders(orderNumber, orderItems, subtotal, shippingFee);
+    const subOrders = this.buildSubOrders(orderNumber, orderItems, subtotal, shippingFee, false);
 
     const orderDoc = await this.ordersRepository.create({
       orderNumber,
       buyerId: new mongoose.Types.ObjectId(buyerId),
+      orderType: 'retail_new',
+      paymentMode: 'online_gateway',
       items: orderItems,
       subOrders,
       shippingAddress,
@@ -270,7 +532,6 @@ export class OrdersService {
 
     await this.cartRepository.update(buyerId, []);
 
-    // Async Email Notifications Dispatch (Non-blocking queue)
     setImmediate(async () => {
       try {
         const emailService = new EmailService();
@@ -289,12 +550,10 @@ export class OrdersService {
           );
         }
 
-        // Notify sellers of each unique item
         for (const item of orderItems) {
           const sellerUser = await UserModel.findById(item.sellerId);
           if (sellerUser) {
-            const isNew = item.condition === 'new';
-            const payoutAmount = parseFloat((isNew ? item.price * 0.9 : item.price).toFixed(2));
+            const payoutAmount = parseFloat((item.price * 0.9).toFixed(2));
             await emailService.queueSaleNotification(
               sellerUser.email,
               sellerUser.name,
@@ -323,200 +582,49 @@ export class OrdersService {
     },
     couponCode?: string,
     buyerContactOverride?: { phone?: string; whatsappPhone?: string; note?: string }
-  ): Promise<{ usedRequests: any[]; newOrder: Order | null; requiresPayment: boolean }> {
+  ): Promise<{
+    order: Order | null;
+    usedOrder: Order | null;
+    usedRequests: any[];
+    newOrder: Order | null;
+    requiresPayment: boolean;
+  }> {
     const cart = await this.cartRepository.findByUserId(buyerId);
     if (!cart || cart.items.length === 0) {
       throw new ValidationError('Your cart is empty');
     }
 
-    const usedItems: any[] = [];
-    const newItems: any[] = [];
+    const { resolved, isUsedOnly } = await this.loadAndValidateCartListings(buyerId, cart.items);
 
-    for (const item of cart.items) {
-      const listingIdStr = (item.listingId as any)?._id
-        ? (item.listingId as any)._id.toString()
-        : (item as any).bookId
-        ? (item as any).bookId.toString()
-        : item.listingId?.toString() ?? '';
-
-      const listing = await this.listingRepository.findById(listingIdStr);
-      if (!listing || listing.status !== 'active') {
-        throw new NotFoundError(`Listing "${listingIdStr}" is no longer available`);
-      }
-
-      if (listing.sellerId.toString() === buyerId) {
-        throw new ValidationError(`You cannot purchase your own listed book.`);
-      }
-
-      if (listing.condition === 'new') {
-        newItems.push({ item, listing });
-      } else {
-        usedItems.push({ item, listing });
-      }
-    }
-
-    const usedRequests: any[] = [];
-    if (usedItems.length > 0) {
-      const { UsedBookRequestsService } = await import('../used-book-requests/used-book-requests.service');
-      const usedRequestsService = new UsedBookRequestsService();
-
-      const usedListingIds = usedItems.map(({ listing }) => listing._id.toString());
-      const batchRes = await usedRequestsService.createBatchRequests(buyerId, {
-        listingIds: usedListingIds,
-        phone: buyerContactOverride?.phone,
-        whatsappPhone: buyerContactOverride?.whatsappPhone,
-        note: buyerContactOverride?.note,
-      });
-      usedRequests.push(...batchRes);
-    }
-
-    let newOrder: Order | null = null;
-    if (newItems.length > 0) {
-      const orderItems: any[] = [];
-      const decrementedListings: Array<{ listing: any; quantity: number }> = [];
-      let subtotal = 0;
-
-      try {
-        for (const { item, listing } of newItems) {
-          const catalogDoc = listing.catalogId as any;
-
-          if (listing.stock < item.quantity) {
-            throw new ValidationError(
-              `Insufficient stock for "${catalogDoc?.title || 'this book'}". Only ${listing.stock} left.`
-            );
-          }
-
-          listing.stock -= item.quantity;
-          if (listing.stock === 0) {
-            listing.status = 'sold';
-          }
-          await listing.save();
-          decrementedListings.push({ listing, quantity: item.quantity });
-
-          const price = listing.price;
-          subtotal += price * item.quantity;
-
-          orderItems.push({
-            listingId: listing._id,
-            bookId: catalogDoc?._id || listing.catalogId,
-            sellerId: listing.sellerId,
-            title: catalogDoc?.title || 'Book',
-            price,
-            quantity: item.quantity,
-            condition: listing.condition,
-          });
-        }
-      } catch (err) {
-        for (const { listing, quantity } of decrementedListings) {
-          try {
-            listing.stock += quantity;
-            if (listing.status === 'sold') {
-              listing.status = 'active';
-            }
-            await listing.save();
-          } catch (rollbackErr) {
-            console.error('[Stock Rollback Error]:', rollbackErr);
-          }
-        }
-        throw err;
-      }
-
-      let discountAmount = 0;
-      let appliedCouponCode: string | undefined = undefined;
-
-      if (couponCode) {
-        try {
-          const { CouponsService } = await import('../coupons/coupons.service');
-          const couponsService = new CouponsService();
-          const validation = await couponsService.validateCoupon(couponCode, subtotal);
-          if (validation.valid) {
-            discountAmount = validation.coupon.discountAmount;
-            appliedCouponCode = validation.coupon.code;
-            await couponsService.incrementUsage(appliedCouponCode);
-          }
-        } catch (err) {
-          console.warn(`Coupon validation warning for code "${couponCode}":`, err);
-        }
-      }
-
-      const discountedSubtotal = Math.max(0, subtotal - discountAmount);
-      const shippingFee = discountedSubtotal > 499 || discountedSubtotal === 0 ? 0 : 49;
-      const tax = parseFloat((discountedSubtotal * 0.08).toFixed(2));
-      const total = parseFloat((discountedSubtotal + shippingFee + tax).toFixed(2));
-
-      const orderNumber = this.generateOrderNumber();
-      const subOrders = this.buildSubOrders(orderNumber, orderItems, subtotal, shippingFee);
-
-      const orderDoc = await this.ordersRepository.create({
-        orderNumber,
-        buyerId: new mongoose.Types.ObjectId(buyerId),
-        items: orderItems,
-        subOrders,
+    if (isUsedOnly) {
+      const { order, usedRequests } = await this.createP2PUsedOrder(
+        buyerId,
+        resolved,
         shippingAddress,
-        subtotal,
-        discountAmount,
-        couponCode: appliedCouponCode,
-        shippingFee,
-        tax,
-        total,
-        currency: 'INR',
-        status: 'pending',
-        paymentStatus: 'pending',
-        timeline: [
-          {
-            status: 'pending',
-            note: 'New book order created, awaiting payment',
-            timestamp: new Date(),
-          },
-        ],
-      });
-
-      newOrder = this.mapToDTO(orderDoc);
-
-      // Async Email Notifications Dispatch (Non-blocking queue)
-      setImmediate(async () => {
-        try {
-          const emailService = new EmailService();
-          const buyerUser = await UserModel.findById(buyerId);
-          if (buyerUser) {
-            await emailService.queueOrderConfirmation(
-              buyerUser.email,
-              buyerUser.name,
-              orderNumber,
-              orderItems.map((item) => ({
-                title: item.title,
-                price: item.price,
-                quantity: item.quantity,
-              })),
-              total
-            );
-          }
-
-          for (const item of orderItems) {
-            const sellerUser = await UserModel.findById(item.sellerId);
-            if (sellerUser) {
-              const payoutAmount = item.price * 0.9;
-              await emailService.queueSaleNotification(
-                sellerUser.email,
-                sellerUser.name,
-                orderNumber,
-                item.title,
-                payoutAmount
-              );
-            }
-          }
-        } catch (emailErr) {
-          console.error('[Order Email Notification Warning]:', emailErr);
-        }
-      });
+        buyerContactOverride
+      );
+      return {
+        order,
+        usedOrder: order,
+        usedRequests,
+        newOrder: null,
+        requiresPayment: false,
+      };
     }
 
-    await this.cartRepository.update(buyerId, []);
+    const newOrder = await this.createOrder(
+      buyerId,
+      shippingAddress,
+      couponCode,
+      buyerContactOverride
+    );
 
     return {
-      usedRequests,
+      order: newOrder,
+      usedOrder: null,
+      usedRequests: [],
       newOrder,
-      requiresPayment: newOrder !== null,
+      requiresPayment: true,
     };
   }
 
@@ -537,14 +645,14 @@ export class OrdersService {
     const dto = this.mapToDTO(order);
 
     if (!isAdmin && !isBuyer && isSellerOfItem) {
-      // Seller view isolation: filter to only this seller's items and subOrders
       const sellerSubOrders = (order.subOrders || []).filter(
         (s: any) => s.sellerId?.toString() === userId
       );
       const sellerItems = dto.items.filter((item) => item.sellerId === userId);
       const sellerSubtotal = sellerItems.reduce((sum, it) => sum + it.price * it.quantity, 0);
+      const isP2P = order.orderType === 'p2p_used';
 
-      return {
+      const isolated: Order = {
         ...dto,
         items: sellerItems,
         subOrders: dto.subOrders?.filter((s) => s.sellerId === userId),
@@ -552,11 +660,22 @@ export class OrdersService {
         total:
           sellerSubOrders.length > 0
             ? sellerSubOrders.reduce((sum: number, s: any) => sum + s.total, 0)
+            : isP2P
+            ? sellerSubtotal
             : parseFloat((sellerSubtotal * 1.08).toFixed(2)),
       };
+      const [enrichedSeller] = await this.enrichOrdersWithContacts([isolated], {
+        includeBuyerContact: true,
+        includeSellerContacts: false,
+      });
+      return enrichedSeller;
     }
 
-    return dto;
+    const [enriched] = await this.enrichOrdersWithContacts([dto], {
+      includeBuyerContact: true,
+      includeSellerContacts: true,
+    });
+    return enriched;
   }
 
   async getPublicInvoice(idOrOrderNumber: string, userId?: string, roles: string[] = []): Promise<Order> {
@@ -566,26 +685,29 @@ export class OrdersService {
     }
 
     if (userId) {
-      const isAdmin = roles.includes('admin');
-      const isBuyer = order.buyerId.toString() === userId;
-      const isSellerOfItem = order.items.some((item) => item.sellerId.toString() === userId);
-
-      if (!isAdmin && !isBuyer && !isSellerOfItem) {
-        throw new UnauthorizedError('Not authorized to view this tax invoice');
-      }
+      return this.getOrderById(order._id.toString(), userId, roles);
     }
 
-    return this.mapToDTO(order);
+    const [masked] = await this.enrichOrdersWithContacts([this.mapToDTO(order)], {
+      includeBuyerContact: false,
+      includeSellerContacts: true,
+      publicMasked: true,
+    });
+    return masked;
   }
 
   async getBuyerOrders(buyerId: string): Promise<Order[]> {
     const docs = await this.ordersRepository.findByBuyerId(buyerId);
-    return docs.map((doc) => this.mapToDTO(doc));
+    const dtos = docs.map((doc) => this.mapToDTO(doc));
+    return this.enrichOrdersWithContacts(dtos, {
+      includeBuyerContact: true,
+      includeSellerContacts: true,
+    });
   }
 
   async getSellerOrders(sellerId: string): Promise<Order[]> {
     const docs = await this.ordersRepository.findBySellerId(sellerId);
-    return docs.map((doc) => {
+    const isolatedList = docs.map((doc) => {
       const sellerSubOrders = (doc.subOrders || []).filter(
         (s: any) => s.sellerId?.toString() === sellerId
       );
@@ -596,12 +718,13 @@ export class OrdersService {
         (sum: number, it: any) => sum + it.price * it.quantity,
         0
       );
+      const isP2P = doc.orderType === 'p2p_used';
 
       const dto = this.mapToDTO(doc);
       return {
         ...dto,
         items: sellerItems.map((item: any) => ({
-          listingId: item.listingId ? item.listingId.toString() : undefined,
+          listingId: item.listingId ? item.listingId.toString() : '',
           bookId: item.bookId ? item.bookId.toString() : '',
           sellerId: item.sellerId ? item.sellerId.toString() : '',
           title: item.title,
@@ -614,8 +737,15 @@ export class OrdersService {
         total:
           sellerSubOrders.length > 0
             ? sellerSubOrders.reduce((sum: number, s: any) => sum + s.total, 0)
+            : isP2P
+            ? sellerSubtotal
             : parseFloat((sellerSubtotal * 1.08).toFixed(2)),
       };
+    });
+
+    return this.enrichOrdersWithContacts(isolatedList, {
+      includeBuyerContact: true,
+      includeSellerContacts: false,
     });
   }
 
@@ -652,9 +782,10 @@ export class OrdersService {
       throw new UnauthorizedError('Not authorized to update this package status');
     }
 
+    const isP2P = order.orderType === 'p2p_used';
     const VALID_TRANSITIONS: Record<string, string[]> = {
       pending: ['confirmed', 'cancelled'],
-      confirmed: ['shipped', 'cancelled'],
+      confirmed: isP2P ? ['shipped', 'delivered', 'cancelled'] : ['shipped', 'cancelled'],
       shipped: ['delivered', 'cancelled'],
       delivered: ['return_requested'],
       return_requested: ['return_approved', 'return_rejected'],
@@ -724,7 +855,10 @@ export class OrdersService {
     }
 
     const allStatuses = order.subOrders.map((s: any) => s.status);
-    if (allStatuses.every((s: string) => s === 'delivered')) {
+    if (
+      allStatuses.every((s: string) => s === 'delivered' || s === 'cancelled') &&
+      allStatuses.some((s: string) => s === 'delivered')
+    ) {
       order.status = 'delivered';
     } else if (allStatuses.some((s: string) => s === 'shipped' || s === 'delivered')) {
       order.status = 'shipped';
@@ -800,9 +934,10 @@ export class OrdersService {
     }
 
     // State machine transition validation
+    const isP2P = order.orderType === 'p2p_used';
     const VALID_TRANSITIONS: Record<string, string[]> = {
       pending: ['confirmed', 'cancelled'],
-      confirmed: ['shipped', 'cancelled'],
+      confirmed: isP2P ? ['shipped', 'delivered', 'cancelled'] : ['shipped', 'cancelled'],
       shipped: ['delivered', 'cancelled'],
       delivered: ['return_requested'],
       return_requested: ['return_approved', 'return_rejected'],
@@ -867,7 +1002,7 @@ export class OrdersService {
       }
     }
 
-    if (newStatus === 'delivered') {
+    if (newStatus === 'delivered' && order.orderType !== 'p2p_used') {
       order.paymentStatus = 'paid';
       // Release payment transaction funds to sellers
       if (isAdmin) {
@@ -891,6 +1026,56 @@ export class OrdersService {
     await this.sendStatusNotification(order, newStatus);
 
     return this.mapToDTO(updated!);
+  }
+
+  /** Allow buyer (or seller/admin) to cancel a direct P2P old-book order before completion */
+  async cancelP2POrder(
+    orderId: string,
+    userId: string,
+    roles: string[],
+    reason?: string
+  ): Promise<Order> {
+    const order = await this.ordersRepository.findById(orderId);
+    if (!order) throw new NotFoundError('Order not found');
+
+    const isAdmin = roles.includes('admin');
+    const isBuyer = order.buyerId.toString() === userId;
+    const isSeller = order.items.some((it) => it.sellerId.toString() === userId);
+
+    if (!isAdmin && !isBuyer && !isSeller) {
+      throw new UnauthorizedError('Not authorized to cancel this order');
+    }
+
+    if (isBuyer && !isAdmin && order.orderType !== 'p2p_used') {
+      throw new ValidationError('Online retail orders must be cancelled through support/seller.');
+    }
+
+    if (!['pending', 'confirmed'].includes(order.status)) {
+      throw new ValidationError(`Cannot cancel order in "${order.status}" state.`);
+    }
+
+    if (isSeller && !isBuyer && !isAdmin && order.subOrders && order.subOrders.length > 1) {
+      const sellerSub = order.subOrders.find((s: any) => s.sellerId.toString() === userId);
+      if (sellerSub) {
+        return this.updateSubOrderStatus(
+          orderId,
+          sellerSub._id?.toString() || sellerSub.subOrderNumber,
+          userId,
+          roles,
+          'cancelled',
+          undefined,
+          reason || 'Cancelled by seller'
+        );
+      }
+    }
+
+    return this.updateOrderStatus(
+      orderId,
+      userId,
+      isBuyer ? [...roles, 'admin'] : roles,
+      'cancelled',
+      reason || (isBuyer ? 'Cancelled by buyer' : 'Cancelled by seller')
+    );
   }
 
   /** Buyer requests a return within the return window */
@@ -1234,9 +1419,22 @@ export class OrdersService {
       id: doc._id.toString(),
       orderNumber: doc.orderNumber,
       buyerId: doc.buyerId.toString(),
+      orderType: doc.orderType || (doc.items?.every((i: any) => i.condition !== 'new') ? 'p2p_used' : 'retail_new'),
+      paymentMode: doc.paymentMode || (doc.paymentStatus === 'direct_p2p' ? 'direct_p2p' : 'online_gateway'),
+      buyerContact: doc.buyerContact
+        ? {
+            userId: doc.buyerId.toString(),
+            name: doc.buyerContact.name,
+            email: doc.buyerContact.email,
+            phone: doc.buyerContact.phone,
+            whatsappPhone: doc.buyerContact.whatsappPhone,
+            note: doc.buyerContact.note,
+          }
+        : undefined,
       items: doc.items.map((item: any) => ({
-        bookId: item.bookId.toString(),
-        sellerId: item.sellerId.toString(),
+        listingId: item.listingId ? item.listingId.toString() : '',
+        bookId: item.bookId ? item.bookId.toString() : '',
+        sellerId: item.sellerId ? item.sellerId.toString() : '',
         title: item.title,
         price: item.price,
         quantity: item.quantity,

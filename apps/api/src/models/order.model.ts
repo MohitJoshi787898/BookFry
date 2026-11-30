@@ -1,5 +1,5 @@
 import mongoose, { Schema, Document } from 'mongoose';
-import { OrderStatus, PaymentStatus, BookCondition } from '@bookmarket/types';
+import { OrderStatus, PaymentStatus, BookCondition, OrderType, PaymentMode } from '@bookmarket/types';
 
 export interface IOrderItem {
   listingId?: mongoose.Types.ObjectId;
@@ -52,9 +52,20 @@ export interface ISubOrder {
   updatedAt?: Date;
 }
 
+export interface IOrderBuyerContact {
+  name: string;
+  email?: string;
+  phone?: string;
+  whatsappPhone?: string;
+  note?: string;
+}
+
 export interface IOrderDocument extends Document {
   orderNumber: string;
   buyerId: mongoose.Types.ObjectId;
+  orderType: OrderType;
+  paymentMode: PaymentMode;
+  buyerContact?: IOrderBuyerContact;
   items: IOrderItem[];
   subOrders: ISubOrder[];
   shippingAddress: {
@@ -173,10 +184,33 @@ const SubOrderSchema = new Schema<ISubOrder>(
   { timestamps: true }
 );
 
+const OrderBuyerContactSchema = new Schema<IOrderBuyerContact>(
+  {
+    name: { type: String, required: true },
+    email: { type: String },
+    phone: { type: String },
+    whatsappPhone: { type: String },
+    note: { type: String },
+  },
+  { _id: false }
+);
+
 const OrderSchema = new Schema<IOrderDocument>(
   {
     orderNumber: { type: String, required: true, unique: true, index: true },
     buyerId: { type: Schema.Types.ObjectId, ref: 'User', required: true, index: true },
+    orderType: {
+      type: String,
+      enum: ['retail_new', 'p2p_used'],
+      default: 'retail_new',
+      index: true,
+    },
+    paymentMode: {
+      type: String,
+      enum: ['online_gateway', 'direct_p2p'],
+      default: 'online_gateway',
+    },
+    buyerContact: { type: OrderBuyerContactSchema, default: undefined },
     items: [OrderItemSchema],
     subOrders: { type: [SubOrderSchema], default: [] },
     shippingAddress: {
@@ -203,7 +237,7 @@ const OrderSchema = new Schema<IOrderDocument>(
     paymentStatus: {
       type: String,
       required: true,
-      enum: ['pending', 'paid', 'failed', 'refunded'],
+      enum: ['pending', 'paid', 'failed', 'refunded', 'direct_p2p'],
       default: 'pending',
     },
     paymentRef: { type: String },

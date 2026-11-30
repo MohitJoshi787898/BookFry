@@ -21,6 +21,7 @@ import { useCartStore } from '@/stores/cart.store';
 import { useAuthStore } from '@/stores/auth.store';
 import { useWishlist } from '@/hooks/use-wishlist';
 import { toast } from '@/stores/toast.store';
+import { addBookToCartWithFeedback } from '@/lib/cart-actions';
 import { cn } from '@/lib/utils';
 
 export interface BookCardProps {
@@ -38,7 +39,7 @@ const COND: Record<string, { label: string; cls: string; dot: string }> = {
 };
 
 export function BookCard({ book, compact = false }: BookCardProps) {
-  const { items, addItem, updateQuantity, removeItem } = useCartStore();
+  const { items, updateQuantity, removeItem } = useCartStore();
   const { isAuthenticated } = useAuthStore();
   const { isWishlisted, toggleWishlist } = useWishlist();
   const [busy, setBusy]     = useState(false);
@@ -74,11 +75,7 @@ export function BookCard({ book, compact = false }: BookCardProps) {
 
   const onAdd = guard(async () => {
     if (outOfStock) return;
-    await addItem(isAuthenticated, book, 1);
-    toast.success(`"${book.title}" added to cart.`, {
-      title: 'Added to Cart',
-      action: { label: 'View Cart', href: '/cart' },
-    });
+    await addBookToCartWithFeedback(isAuthenticated, book, 1);
   });
 
   const onInc = guard(async () => {

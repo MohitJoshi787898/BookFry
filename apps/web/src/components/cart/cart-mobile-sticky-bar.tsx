@@ -14,6 +14,8 @@ interface CartMobileStickyBarProps {
   savings: number;
   total: number;
   isCheckingOut: boolean;
+  isUsedOnly?: boolean;
+  isMixedBlocked?: boolean;
   onProceedCheckout: () => void;
 }
 
@@ -27,6 +29,8 @@ export function CartMobileStickyBar({
   savings,
   total,
   isCheckingOut,
+  isUsedOnly = false,
+  isMixedBlocked = false,
   onProceedCheckout,
 }: CartMobileStickyBarProps) {
   const [isOpen, setIsOpen] = useState(false);
@@ -51,14 +55,14 @@ export function CartMobileStickyBar({
         <motion.button
           whileTap={{ scale: 0.95 }}
           onClick={onProceedCheckout}
-          disabled={isCheckingOut}
+          disabled={isCheckingOut || isMixedBlocked}
           className="flex-1 h-12 bg-secondary hover:bg-secondary/90 text-secondary-foreground font-extrabold text-xs uppercase tracking-wider rounded-2xl flex items-center justify-center gap-2 shadow-md transition-all disabled:opacity-60 cursor-pointer"
         >
           {isCheckingOut ? (
             <Loader2 className="h-4 w-4 animate-spin" />
           ) : (
             <>
-              <Zap className="h-4 w-4 fill-current" /> Checkout
+              <Zap className="h-4 w-4 fill-current" /> {isUsedOnly ? 'Place Direct Order' : 'Checkout'}
             </>
           )}
         </motion.button>
@@ -118,15 +122,17 @@ export function CartMobileStickyBar({
                 )}
 
                 <div className="flex justify-between text-muted-foreground">
-                  <span>Delivery Shipping</span>
+                  <span>{isUsedOnly ? 'Handover / Delivery' : 'Delivery Shipping'}</span>
                   <span className={`font-extrabold ${shippingFee === 0 ? 'text-success' : 'text-foreground font-mono'}`}>
-                    {shippingFee === 0 ? 'FREE' : `₹${shippingFee.toFixed(2)}`}
+                    {isUsedOnly ? 'DIRECT (₹0)' : shippingFee === 0 ? 'FREE' : `₹${shippingFee.toFixed(2)}`}
                   </span>
                 </div>
 
                 <div className="flex justify-between text-muted-foreground">
-                  <span>Estimated GST (8%)</span>
-                  <span className="font-extrabold text-foreground font-mono">₹{estimatedTax.toFixed(2)}</span>
+                  <span>{isUsedOnly ? 'GST (P2P Used Books)' : 'Estimated GST (8%)'}</span>
+                  <span className="font-extrabold text-foreground font-mono">
+                    {isUsedOnly ? '₹0.00 (Exempt)' : `₹${estimatedTax.toFixed(2)}`}
+                  </span>
                 </div>
 
                 {savings > 0 && (

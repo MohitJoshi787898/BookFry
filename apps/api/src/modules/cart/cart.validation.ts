@@ -5,6 +5,7 @@ export const addToCartSchema = z
     listingId: z.string().regex(/^[0-9a-fA-F]{24}$/, 'Invalid Listing ID').optional(),
     bookId: z.string().regex(/^[0-9a-fA-F]{24}$/, 'Invalid Book ID').optional(),
     quantity: z.number().min(1, 'Quantity must be at least 1').default(1),
+    replaceCart: z.boolean().optional().default(false),
   })
   .refine((data) => data.listingId || data.bookId, {
     message: 'Either listingId or bookId must be provided',

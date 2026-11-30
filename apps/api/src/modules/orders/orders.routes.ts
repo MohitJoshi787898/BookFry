@@ -35,6 +35,7 @@ router.post('/', validate({ body: checkoutSchema }), asyncHandler(controller.cre
 router.post('/checkout-mixed', asyncHandler(controller.createMixedCheckout));
 router.get('/', asyncHandler(controller.listBuyerOrders));
 router.get('/:id', asyncHandler(controller.getDetails));
+router.post('/:id/cancel', asyncHandler(controller.cancelOrder));
 router.post(
   '/:id/return',
   validate({ body: requestReturnSchema }),

@@ -24,6 +24,9 @@ interface CartOrderSummaryProps {
   total: number;
   activeAddress?: Address;
   isCheckingOut: boolean;
+  isUsedOnly?: boolean;
+  isMixedBlocked?: boolean;
+  sellerCount?: number;
   onProceedCheckout: () => void;
   onChangeAddressClick: () => void;
 }
@@ -39,6 +42,9 @@ export function CartOrderSummary({
   total,
   activeAddress,
   isCheckingOut,
+  isUsedOnly = false,
+  isMixedBlocked = false,
+  sellerCount = 1,
   onProceedCheckout,
   onChangeAddressClick,
 }: CartOrderSummaryProps) {
@@ -132,18 +138,18 @@ export function CartOrderSummary({
           )}
 
           <div className="flex justify-between text-muted-foreground">
-            <span>Delivery Shipping</span>
+            <span>{isUsedOnly ? 'Handover / Delivery' : 'Delivery Shipping'}</span>
             <span
-              className={`font-extrabold ${shippingFee === 0 ? "text-success" : "text-foreground font-mono"}`}
+              className={`font-extrabold ${shippingFee === 0 ? 'text-success' : 'text-foreground font-mono'}`}
             >
-              {shippingFee === 0 ? "FREE" : `₹${shippingFee.toFixed(2)}`}
+              {isUsedOnly ? 'DIRECT / MUTUAL (₹0)' : shippingFee === 0 ? 'FREE' : `₹${shippingFee.toFixed(2)}`}
             </span>
           </div>
 
           <div className="flex justify-between text-muted-foreground">
-            <span>Estimated GST (8%)</span>
+            <span>{isUsedOnly ? 'GST (P2P Used Books)' : 'Estimated GST (8%)'}</span>
             <span className="font-extrabold text-foreground font-mono">
-              ₹{estimatedTax.toFixed(2)}
+              {isUsedOnly ? '₹0.00 (0% EXEMPT)' : `₹${estimatedTax.toFixed(2)}`}
             </span>
           </div>
 
@@ -157,7 +163,7 @@ export function CartOrderSummary({
           )}
 
           <div className="border-t border-border/80 pt-4 flex justify-between font-extrabold text-base sm:text-lg text-foreground">
-            <span>Total Payable</span>
+            <span>{isUsedOnly ? 'Direct Seller Total' : 'Total Payable'}</span>
             <span className="font-mono text-secondary text-xl">
               ₹{total.toFixed(2)}
             </span>
@@ -168,20 +174,27 @@ export function CartOrderSummary({
         <motion.button
           whileTap={{ scale: 0.96 }}
           onClick={onProceedCheckout}
-          disabled={isCheckingOut}
+          disabled={isCheckingOut || isMixedBlocked}
           className="w-full h-12 bg-secondary hover:bg-secondary/90 text-secondary-foreground font-extrabold text-xs uppercase tracking-wider rounded-xl transition-all shadow-md hover:shadow-lg flex items-center justify-center gap-2 disabled:opacity-60 cursor-pointer"
         >
           {isCheckingOut ? (
             <Loader2 className="h-5 w-5 animate-spin" />
+          ) : isUsedOnly ? (
+            <>
+              <Zap className="h-4 w-4 fill-current" /> Place Direct Order ({sellerCount}{' '}
+              {sellerCount === 1 ? 'Seller' : 'Sellers'})
+            </>
           ) : (
             <>
-              <Zap className="h-4 w-4 fill-current" /> Proceed to Checkout
+              <Zap className="h-4 w-4 fill-current" /> Proceed to Online Checkout
             </>
           )}
         </motion.button>
 
         <p className="text-[11px] text-center text-muted-foreground font-medium">
-          Protected by BookFry P2P Escrow Guarantee
+          {isUsedOnly
+            ? 'No payment gateway opens • Settle directly with seller via WhatsApp / Email'
+            : 'Protected by BookFry P2P Escrow Guarantee'}
         </p>
 
         {/* Security Badges */}

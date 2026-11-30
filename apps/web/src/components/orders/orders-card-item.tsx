@@ -57,7 +57,9 @@ export function OrdersCardItem({ order, onOpenReturnModal }: OrdersCardItemProps
 
   const firstItem = order.items[0];
   const totalItemCount = order.items.reduce((sum, item) => sum + item.quantity, 0);
-  const isReturnEligible = isWithinReturnWindow(order) && !order.returnRequest;
+  const isP2P = order.orderType === 'p2p_used';
+  const isReturnEligible = !isP2P && isWithinReturnWindow(order) && !order.returnRequest;
+  const sellerCount = order.subOrders?.length || new Set(order.items.map((i) => i.sellerId)).size;
 
   return (
     <div className="group relative rounded-xl bg-card border border-border/80 p-5 sm:p-6 shadow-xs hover:shadow-md transition-all duration-200 hover-page-turn font-sans">
@@ -118,7 +120,12 @@ export function OrdersCardItem({ order, onOpenReturnModal }: OrdersCardItemProps
 
             <p className="text-xs text-muted-foreground flex items-center gap-1">
               <ShieldCheck className="h-3.5 w-3.5 text-emerald-500" />
-              <span>{totalItemCount} item{totalItemCount > 1 ? "s" : ""} • Peer Escrow Protected</span>
+              <span>
+                {totalItemCount} item{totalItemCount > 1 ? "s" : ""} •{" "}
+                {isP2P
+                  ? `Direct P2P Deal (${sellerCount} ${sellerCount === 1 ? "Seller" : "Sellers"})`
+                  : "Peer Escrow Protected"}
+              </span>
             </p>
           </div>
         </div>
@@ -126,7 +133,9 @@ export function OrdersCardItem({ order, onOpenReturnModal }: OrdersCardItemProps
         {/* Price & Primary CTA */}
         <div className="flex items-center justify-between sm:flex-col sm:items-end w-full sm:w-auto pt-3 sm:pt-0 border-t sm:border-t-0 border-border/60">
           <div className="text-left sm:text-right">
-            <span className="text-[10px] font-extrabold uppercase text-muted-foreground">Total Paid</span>
+            <span className="text-[10px] font-extrabold uppercase text-muted-foreground">
+              {isP2P ? "Direct Seller Total" : "Total Paid"}
+            </span>
             <p className="font-mono text-xl sm:text-2xl font-black text-foreground">
               ₹{order.total.toFixed(0)}
             </p>

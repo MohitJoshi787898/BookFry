@@ -1,12 +1,17 @@
 import { CartModel, ICartDocument } from '../../models/cart.model';
 
+const CART_POPULATE = {
+  path: 'items.listingId',
+  populate: [
+    { path: 'catalogId', select: 'title author isbn images slug' },
+    { path: 'sellerId', select: 'name sellerProfile.storeName addresses' },
+  ],
+};
+
 export class CartRepository {
   async findByUserId(userId: string): Promise<ICartDocument | null> {
     return CartModel.findOne({ userId })
-      .populate({
-        path: 'items.listingId',
-        populate: { path: 'catalogId', select: 'title author isbn images slug' },
-      })
+      .populate(CART_POPULATE)
       .exec();
   }
 
@@ -17,10 +22,7 @@ export class CartRepository {
 
   async update(userId: string, items: any[]): Promise<ICartDocument | null> {
     return CartModel.findOneAndUpdate({ userId }, { items }, { new: true })
-      .populate({
-        path: 'items.listingId',
-        populate: { path: 'catalogId', select: 'title author isbn images slug' },
-      })
+      .populate(CART_POPULATE)
       .exec();
   }
 }

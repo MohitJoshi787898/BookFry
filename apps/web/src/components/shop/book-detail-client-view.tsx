@@ -6,6 +6,7 @@ import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import { apiClient } from '@/lib/api-client';
 import { useAuthStore } from '@/stores/auth.store';
 import { useCartStore } from '@/stores/cart.store';
+import { addBookToCartWithFeedback } from '@/lib/cart-actions';
 import { Book, Wishlist } from '@bookmarket/types';
 import { SellerOffersList } from '@/components/shared/seller-offers-list';
 import { BookCarousel } from '@/components/marketing/book-carousel';
@@ -27,7 +28,7 @@ export function BookDetailClientView({ initialBook, slug }: BookDetailClientView
   const router = useRouter();
   const queryClient = useQueryClient();
   const { isAuthenticated } = useAuthStore();
-  const { items, addItem } = useCartStore();
+  const { items } = useCartStore();
 
   const { data: book = initialBook } = useQuery<Book>({
     queryKey: ['book', slug],
@@ -148,10 +149,16 @@ export function BookDetailClientView({ initialBook, slug }: BookDetailClientView
       <BookDetailMobileStickyBar
         book={book}
         inCartCount={inCartCount}
-        onAddToCart={() => addItem(isAuthenticated, book, 1)}
+        onAddToCart={async () => {
+          await addBookToCartWithFeedback(isAuthenticated, book, 1);
+        }}
         onBuyNow={async () => {
-          await addItem(isAuthenticated, book, 1);
-          router.push('/cart');
+          const ok = await addBookToCartWithFeedback(isAuthenticated, book, 1, {
+            silentSuccess: true,
+          });
+          if (ok) {
+            router.push('/cart');
+          }
         }}
       />
     </>

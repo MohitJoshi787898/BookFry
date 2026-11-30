@@ -16,7 +16,12 @@ import {
   RefreshCw,
   Eye,
   Clock,
+  MessageCircle,
+  Mail,
+  CheckCircle2,
+  Receipt,
 } from 'lucide-react';
+import Link from 'next/link';
 
 import { useRouter } from 'next/navigation';
 
@@ -153,7 +158,14 @@ export default function SellerOrdersPage() {
         />
       ) : (
         <div className="space-y-3 font-sans">
-          {filteredOrders.map((ord) => (
+          {filteredOrders.map((ord) => {
+            const isP2P = ord.orderType === 'p2p_used';
+            const buyerPhone = ord.buyerContact?.whatsappPhone || ord.buyerContact?.phone;
+            const waDigits = buyerPhone ? buyerPhone.replace(/[^\d]/g, '') : '';
+            const waNumber = waDigits.length === 10 ? `91${waDigits}` : waDigits;
+            const bookTitles = ord.items?.map((i) => i.title).join(', ') || 'used book';
+
+            return (
             <div
               key={ord.id}
               className="p-4 sm:p-5 rounded-3xl border border-border/80 bg-card hover:border-secondary/40 transition-all shadow-sm flex flex-col sm:flex-row sm:items-center justify-between gap-4"
@@ -161,6 +173,11 @@ export default function SellerOrdersPage() {
               <div className="space-y-1.5 min-w-0">
                 <div className="flex items-center gap-2 flex-wrap">
                   <span className="font-mono font-bold text-secondary text-xs">{ord.orderNumber}</span>
+                  {isP2P && (
+                    <span className="px-2.5 py-0.5 rounded-full text-[10px] font-black uppercase border bg-secondary/15 text-secondary border-secondary/30">
+                      P2P Direct Deal
+                    </span>
+                  )}
                   <span
                     className={`px-2.5 py-0.5 rounded-full text-[10px] font-black uppercase border ${
                       ord.status === 'delivered'
@@ -185,10 +202,42 @@ export default function SellerOrdersPage() {
                   <p className="text-xs text-muted-foreground font-medium">
                     Order Value: <span className="font-mono font-extrabold text-foreground">₹{ord.total}</span> • Destination: <span className="font-semibold text-foreground">{ord.shippingAddress?.city}, {ord.shippingAddress?.state}</span>
                   </p>
+                  {isP2P && ord.buyerContact && (
+                    <div className="flex flex-wrap items-center gap-2 pt-2">
+                      <span className="text-xs font-bold text-foreground">Buyer: {ord.buyerContact.name}</span>
+                      {waNumber && (
+                        <a
+                          href={`https://wa.me/${waNumber}?text=${encodeURIComponent(`Hi ${ord.buyerContact.name}, regarding BookFry Direct Order #${ord.orderNumber} (${bookTitles}).`)}`}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-success text-success-foreground text-[11px] font-bold"
+                        >
+                          <MessageCircle className="h-3 w-3" /> WhatsApp
+                        </a>
+                      )}
+                      {ord.buyerContact.email && (
+                        <a
+                          href={`mailto:${ord.buyerContact.email}?subject=${encodeURIComponent(`BookFry Order #${ord.orderNumber}`)}`}
+                          className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-primary text-primary-foreground text-[11px] font-bold"
+                        >
+                          <Mail className="h-3 w-3" /> Email
+                        </a>
+                      )}
+                    </div>
+                  )}
                 </div>
               </div>
 
-              <div className="flex items-center gap-2 shrink-0 self-end sm:self-center">
+              <div className="flex items-center flex-wrap gap-2 shrink-0 self-end sm:self-center">
+                <Link
+                  href={`/invoice/${ord.id}`}
+                  target="_blank"
+                  className="px-3 py-1.5 rounded-xl border border-border/80 bg-card hover:bg-muted text-muted-foreground hover:text-foreground text-xs font-bold transition-all inline-flex items-center gap-1"
+                >
+                  <Receipt className="h-3.5 w-3.5 text-secondary" />
+                  <span>Bill</span>
+                </Link>
+
                 <button
                   onClick={() => setSelectedOrder(ord)}
                   className="px-3.5 py-1.5 rounded-xl border border-border/80 bg-card hover:bg-muted text-muted-foreground hover:text-foreground text-xs font-bold transition-all cursor-pointer"
@@ -197,7 +246,23 @@ export default function SellerOrdersPage() {
                   <span>View Details</span>
                 </button>
 
-                {ord.status !== 'delivered' && (
+                {isP2P && ord.status === 'confirmed' && (
+                  <button
+                    onClick={() =>
+                      updateStatusMutation.mutate({
+                        orderId: ord.id,
+                        data: { status: 'delivered', note: 'Direct buyer-seller handover completed.' },
+                      })
+                    }
+                    disabled={updateStatusMutation.isPending}
+                    className="px-3.5 py-1.5 rounded-xl bg-success text-success-foreground text-xs font-bold transition-all shadow-xs flex items-center gap-1 active:scale-95 cursor-pointer"
+                  >
+                    <CheckCircle2 className="h-3.5 w-3.5" />
+                    <span>Complete Deal</span>
+                  </button>
+                )}
+
+                {!isP2P && ord.status !== 'delivered' && ord.status !== 'cancelled' && (
                   <button
                     onClick={() => {
                       setSelectedOrder(ord);
@@ -212,7 +277,8 @@ export default function SellerOrdersPage() {
                 )}
               </div>
             </div>
-          ))}
+            );
+          })}
         </div>
       )}
 

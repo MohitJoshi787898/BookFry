@@ -144,6 +144,7 @@ export class UsedBookRequestsService {
       whatsappPhone?: string;
       note?: string;
       preferredContactMethod?: 'whatsapp' | 'phone' | 'email';
+      autoUnlockContacts?: boolean;
     }
   ): Promise<UsedBookRequest[]> {
     const buyerUser = await UserModel.findById(buyerId);
@@ -190,13 +191,14 @@ export class UsedBookRequestsService {
 
       const totalAskingPrice = items.reduce((sum, it) => sum + it.price, 0);
 
+      const unlock = Boolean(data.autoUnlockContacts);
       const buyerContact = {
         name: buyerUser.name,
         email: buyerUser.email,
         phone: data.phone || buyerUser.phone || undefined,
         whatsappPhone: data.whatsappPhone || data.phone || buyerUser.phone || undefined,
         preferredContactMethod: data.preferredContactMethod || 'whatsapp',
-        isContactUnlocked: false,
+        isContactUnlocked: unlock,
         note: data.note,
       };
 
@@ -214,12 +216,14 @@ export class UsedBookRequestsService {
         items,
         totalAskingPrice,
         buyerContact,
-        status: 'requested',
+        status: unlock ? 'seller_notified' : 'requested',
         expiresAt: new Date(Date.now() + 72 * 60 * 60 * 1000),
         timeline: [
           {
-            status: 'requested',
-            note: `Used book request for ${items.length} book(s) submitted by buyer.`,
+            status: unlock ? 'seller_notified' : 'requested',
+            note: unlock
+              ? `Direct P2P order for ${items.length} used book(s) placed; contacts shared between buyer and seller.`
+              : `Used book request for ${items.length} book(s) submitted by buyer.`,
             timestamp: new Date(),
           },
         ],

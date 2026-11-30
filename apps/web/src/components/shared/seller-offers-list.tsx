@@ -2,8 +2,8 @@
 
 import React, { useState } from 'react';
 import { ShoppingBag, ShieldCheck, Check, Store, MapPin } from 'lucide-react';
-import { useCartStore } from '@/stores/cart.store';
 import { useAuthStore } from '@/stores/auth.store';
+import { addBookToCartWithFeedback } from '@/lib/cart-actions';
 import { Book } from '@bookmarket/types';
 
 export interface SellerOffer {
@@ -31,7 +31,6 @@ interface SellerOffersListProps {
 }
 
 export function SellerOffersList({ catalogBook, offers = [] }: SellerOffersListProps) {
-  const { addItem } = useCartStore();
   const { isAuthenticated } = useAuthStore();
   const [addedListingId, setAddedListingId] = useState<string | null>(null);
   const [isAddingListingId, setIsAddingListingId] = useState<string | null>(null);
@@ -54,14 +53,17 @@ export function SellerOffersList({ catalogBook, offers = [] }: SellerOffersListP
         discountPrice: offer.discountPrice,
         condition: offer.condition as Book['condition'],
         sellerId: offer.sellerId,
+        sellerName: offer.sellerName,
+        sellerCity: offer.sellerCity,
+        sellerState: offer.sellerState,
         stock: offer.stock,
       };
 
-      await addItem(isAuthenticated, targetBook, 1);
-      setAddedListingId(offer.id);
-      setTimeout(() => setAddedListingId(null), 2500);
-    } catch (err) {
-      console.error('Failed to add seller offer to cart', err);
+      const ok = await addBookToCartWithFeedback(isAuthenticated, targetBook, 1);
+      if (ok) {
+        setAddedListingId(offer.id);
+        setTimeout(() => setAddedListingId(null), 2500);
+      }
     } finally {
       setIsAddingListingId(null);
     }

@@ -97,6 +97,15 @@ export class OrdersController {
     res.status(200).json(ApiResponse.success(order));
   };
 
+  cancelOrder = async (req: Request, res: Response): Promise<void> => {
+    const userId = req.user!.id;
+    const roles = req.user!.roles;
+    const { id } = req.params;
+    const { reason } = req.body || {};
+    const order = await this.ordersService.cancelP2POrder(id, userId, roles, reason);
+    res.status(200).json(ApiResponse.success(order));
+  };
+
   resolveReturn = async (req: Request, res: Response): Promise<void> => {
     const adminId = req.user!.id;
     const { id } = req.params;

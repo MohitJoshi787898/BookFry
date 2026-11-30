@@ -14,6 +14,7 @@ export function OrderDetailSummary({ order }: OrderDetailSummaryProps) {
   const shippingFee = order.shippingFee || 0;
   const tax = order.tax || 0;
   const total = order.total || 0;
+  const isP2P = order.orderType === 'p2p_used';
 
   return (
     <div className="rounded-3xl bg-card border border-border/80 p-6 sm:p-8 shadow-xl mb-8 font-sans">
@@ -44,9 +45,13 @@ export function OrderDetailSummary({ order }: OrderDetailSummaryProps) {
         )}
 
         <div className="flex justify-between items-center text-muted-foreground">
-          <span>Campus Shipping & Delivery</span>
+          <span>{isP2P ? "Handover / Delivery" : "Campus Shipping & Delivery"}</span>
           <span className="font-mono font-bold text-foreground">
-            {shippingFee === 0 ? (
+            {isP2P ? (
+              <span className="text-emerald-600 dark:text-emerald-400 uppercase font-black text-xs bg-emerald-500/10 px-2 py-0.5 rounded">
+                DIRECT / MUTUAL (₹0)
+              </span>
+            ) : shippingFee === 0 ? (
               <span className="text-emerald-600 dark:text-emerald-400 uppercase font-black text-xs bg-emerald-500/10 px-2 py-0.5 rounded">
                 FREE
               </span>
@@ -57,18 +62,22 @@ export function OrderDetailSummary({ order }: OrderDetailSummaryProps) {
         </div>
 
         <div className="flex justify-between items-center text-muted-foreground">
-          <span>Estimated GST / Tax (8%)</span>
-          <span className="font-mono font-bold text-foreground">₹{tax.toFixed(2)}</span>
+          <span>{isP2P ? "GST (P2P Old Books)" : "Estimated GST / Tax (8%)"}</span>
+          <span className="font-mono font-bold text-foreground">
+            {isP2P ? "₹0.00 (0% Exempt)" : `₹${tax.toFixed(2)}`}
+          </span>
         </div>
 
         <div className="border-t border-border/60 pt-5 mt-2 flex justify-between items-center">
           <div>
             <span className="font-serif text-lg sm:text-xl font-extrabold text-foreground block">
-              Total Amount Paid
+              {isP2P ? "Direct Seller Settlement Total" : "Total Amount Paid"}
             </span>
             <span className="text-xs text-muted-foreground flex items-center gap-1 mt-0.5">
               <ShieldCheck className="h-3.5 w-3.5 text-emerald-500" />
-              Inclusive of GST and Peer Escrow protection
+              {isP2P
+                ? "Settled directly between buyer & seller — no portal payment"
+                : "Inclusive of GST and Peer Escrow protection"}
             </span>
           </div>
           <span className="font-mono text-2xl sm:text-3xl font-black text-secondary">

@@ -53,9 +53,9 @@ export default function SellerRequestsPage() {
     queryKey: ['seller-used-requests', statusFilter],
     queryFn: async () => {
       try {
-        const url = statusFilter ? `/used-book-requests/admin?status=${statusFilter}` : '/used-book-requests/admin';
-        const res = await apiClient<{ success: boolean; data: UsedBookRequest[] }>(url);
-        return res.data || [];
+        const url = statusFilter ? `/used-book-requests/seller?status=${statusFilter}` : '/used-book-requests/seller';
+        const res = await apiClient<UsedBookRequest[] | { success: boolean; data: UsedBookRequest[] }>(url);
+        return Array.isArray(res) ? res : res?.data || [];
       } catch {
         return [];
       }

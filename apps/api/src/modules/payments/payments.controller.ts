@@ -6,7 +6,7 @@ import { TransactionModel } from '../../models/transaction.model';
 import { NotificationsService } from '../notifications/notifications.service';
 import { UserModel } from '../../models/user.model';
 import { EmailService } from '../../services/email.service';
-import { NotFoundError } from '../../utils/AppError';
+import { NotFoundError, ValidationError } from '../../utils/AppError';
 import { ApiResponse } from '../../utils/ApiResponse';
 import { logger } from '../../utils/logger';
 
@@ -17,6 +17,16 @@ export class PaymentsController {
     const order = await OrderModel.findById(orderId);
     if (!order) {
       throw new NotFoundError('Order not found');
+    }
+
+    const isUsedOnlyOrder =
+      order.orderType === 'p2p_used' ||
+      order.paymentMode === 'direct_p2p' ||
+      (order.items.length > 0 && order.items.every((it) => it.condition !== 'new'));
+    if (isUsedOnlyOrder) {
+      throw new ValidationError(
+        'Online payment gateway is only available for New Book orders. Old books are settled directly between buyer and seller.'
+      );
     }
 
     // Security check: only the buyer of the order or an admin can generate payment intent
@@ -55,6 +65,20 @@ export class PaymentsController {
       const order = session ? await orderQuery.session(session) : await orderQuery;
       if (!order) {
         throw new NotFoundError('Order not found');
+      }
+
+      const isUsedOnlyOrder =
+        order.orderType === 'p2p_used' ||
+        order.paymentMode === 'direct_p2p' ||
+        (order.items.length > 0 && order.items.every((it) => it.condition !== 'new'));
+      if (isUsedOnlyOrder) {
+        if (session) {
+          await session.abortTransaction();
+          session.endSession();
+        }
+        throw new ValidationError(
+          'Online payment gateway is only available for New Book orders. Old books are settled directly between buyer and seller.'
+        );
       }
 
       // Security check: only the buyer of the order or an admin can verify payment
